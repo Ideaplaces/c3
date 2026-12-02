@@ -61,7 +61,7 @@ async function publish(file: string, key: string, fingerprint: string, trigger: 
     const agent = /^(?:cron|slack):(.+)$/.exec(sessionManager.getActiveSession(report.sessionId)?.label ?? '')?.[1]
     if (!agent || agent === trigger.name || !Array.isArray(trigger.reportAgents) || !trigger.reportAgents.includes(agent)) {
       console.warn(`[Slack Report] Session ${report.sessionId} cannot report to ${trigger.name}`)
-      return { status: 403, body: { error: 'Session is not an allowed live run' } }
+      return { status: 403, body: { error: `Session is not an allowed live run (agent "${agent ?? 'none'}" is not in ${trigger.name}.reportAgents)` } }
     }
   }
 

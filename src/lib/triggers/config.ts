@@ -212,9 +212,24 @@ export function loadTriggersConfig(): TriggersConfig {
     const raw = fs.readFileSync(TRIGGERS_PATH, 'utf-8')
     cachedConfig = expandEnvVars(JSON.parse(raw)) as TriggersConfig
     cachedMtime = stat.mtimeMs
+    warnUnknownReportAgents(cachedConfig)
     return cachedConfig
   } catch {
     return { channels: {}, slack: {} }
+  }
+}
+
+// A reportAgents entry is matched against the session label, which is the trigger's name.
+// A prompt file name there never matches, and the agent's report is refused with a 403
+// nobody sees (2026-12-02: every Mentorly prod alert ask for a week).
+function warnUnknownReportAgents(config: TriggersConfig): void {
+  const names = new Set<string>()
+  for (const [key, t] of Object.entries(config.slack ?? {})) names.add(t.name ?? key)
+  for (const [key, t] of Object.entries(config.cron ?? {})) names.add(t.name ?? key)
+  for (const [key, t] of Object.entries(config.slack ?? {})) {
+    for (const agent of t.reportAgents ?? []) {
+      if (!names.has(agent)) console.warn(`[Config] slack trigger "${key}": reportAgents entry "${agent}" is not a trigger name`)
+    }
   }
 }
 
