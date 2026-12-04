@@ -5,6 +5,7 @@ import {
   shouldFireMention,
   stripMention,
   composeMentionText,
+  composeChannelText,
   extractDiscordText,
   threadNameFor,
   formatSessionResult,
@@ -88,6 +89,20 @@ describe('stripMention and composeMentionText', () => {
     expect(text.startsWith('**🔴 Broken**\nje peux pas mettre 8-10')).toBe(true)
     expect(text.endsWith('\n\nRequest from lucararau9867: fix this one')).toBe(true)
     expect(composeMentionText(subject, 'luca', '').endsWith('Request from luca: Take care of this one.')).toBe(true)
+  })
+})
+
+describe('composeChannelText', () => {
+  it('is the message alone when it replies to nothing', () => {
+    expect(composeChannelText({ content: 'what happened here?' }, null, 'crarau')).toBe('what happened here?')
+  })
+
+  it('carries the message a Discord reply points at, so the agent knows what "here" is', () => {
+    const escalation = { content: '**superfan tour-performance**: its precheck failed', authorIsBot: true }
+    const text = composeChannelText({ content: 'what happened here?', referencedMessageId: '1' }, escalation, 'crarau')
+    expect(text).toBe('**superfan tour-performance**: its precheck failed\n\nRequest from crarau: what happened here?')
+    expect(composeChannelText({ content: 'and now?' }, escalation, 'luca').endsWith('Request from luca: and now?')).toBe(true)
+    expect(composeChannelText({ content: '' }, escalation, 'luca')).toBe('')
   })
 })
 

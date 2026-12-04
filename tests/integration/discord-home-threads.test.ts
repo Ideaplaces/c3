@@ -22,6 +22,8 @@ vi.mock('discord.js', () => ({
     login() {}
   },
   GatewayIntentBits: { Guilds: 1, GuildMessages: 2, MessageContent: 4 },
+  MessageReferenceType: { Default: 0, Forward: 1 },
+  ThreadAutoArchiveDuration: { ThreeDays: 4320 },
 }))
 vi.mock('http', () => ({ default: {
   createServer: (handle: typeof callbackServer.handle) => {
@@ -207,6 +209,96 @@ describe('Discord home report and reply flow', () => {
       label: 'cron:daily', model: 'cron-model', maxDurationMs: 2000,
     })
     expect(accepted.react).toHaveBeenCalledExactlyOnceWith('👀')
+  })
+
+  it('on a replyContext trigger, a channel reply is about the message it points at; elsewhere it is the words alone', async () => {
+    vi.stubEnv('CCC_URL', baseUrl)
+    vi.stubEnv('C3_DISCORD_BOT', 'default')
+    vi.stubEnv('C3_DISCORD_BOT_TOKEN_ENV', 'DISCORD_BOT_TOKEN')
+    writeFileSync(join(process.env.C3_CONFIG_DIR!, 'triggers.json'), JSON.stringify({
+      channels: {
+        escalations: { name: 'escalations', channelId: 'escalations', thread: true, replyContext: true },
+        alerts: { name: 'alerts', channelId: 'alerts' },
+        quoted: { name: 'quoted', channelId: 'quoted', replyContext: true },
+      },
+    }))
+    const sent: { message: string; threadId?: string; followUp?: string; messageId?: string }[] = []
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const req = new Request(input, init)
+      expect(req.url).toBe(`${baseUrl}/api/webhooks/discord`)
+      sent.push(await req.json())
+      return Response.json({ status: 'started', sessionId: 'escalation-session' })
+    }))
+    vi.resetModules()
+    await import('../../discord-bot')
+    const receive = gatewayListeners.get('messageCreate')!
+    const escalation = {
+      id: 'escalation', content: '**superfan tour-performance**: its precheck failed', embeds: [], attachments: new Map(),
+      mentions: { users: new Map() }, author: { bot: true }, webhookId: null, reference: null,
+      thread: null, hasThread: false, startThread: vi.fn(async () => ({ id: 'escalation-thread' })),
+    }
+    const reply = (id: string, channelId: string, content: string, reference: object, fetchReferenced: () => Promise<unknown>) => ({
+      id, channelId, content, webhookId: null, reference,
+      channel: { id: channelId, parentId: null, isThread: () => false, messages: { fetch: vi.fn(fetchReferenced) } },
+      author: { id: 'luca-id', username: 'luca', bot: false },
+      system: false, embeds: [], attachments: new Map(), mentions: { users: new Map() }, react: vi.fn(),
+      thread: null, hasThread: false, startThread: vi.fn(async () => ({ id: `${id}-thread` })),
+    })
+
+    const replied = reply('reply', 'escalations', 'what happened here?', { messageId: 'escalation', type: 0 }, async () => escalation)
+    await receive(replied)
+    expect(replied.channel.messages.fetch).toHaveBeenCalledExactlyOnceWith('escalation')
+    expect(escalation.startThread).toHaveBeenCalledOnce()
+    expect(replied.startThread).not.toHaveBeenCalled()
+    await receive(reply('unreadable', 'escalations', 'what happened here?', { messageId: 'gone', type: 0 }, async () => { throw new Error('Unknown Message') }))
+    const forwarded = reply('forwarded', 'escalations', 'what happened here?', { messageId: 'elsewhere', type: 1 }, async () => escalation)
+    await receive(forwarded)
+    expect(forwarded.channel.messages.fetch).not.toHaveBeenCalled()
+    const existingThread = (id: string, starter: object) => ({
+      id, isThread: () => true, send: vi.fn(async () => undefined),
+      fetchStarterMessage: async () => starter, messages: { fetch: async () => new Map() },
+    })
+    const busyThread = existingThread('escalation-thread', escalation)
+    const again = reply('again', 'escalations', 'and now?', { messageId: 'escalation', type: 0 },
+      async () => ({ ...escalation, thread: busyThread }))
+    await receive(again)
+    expect(busyThread.send).toHaveBeenCalledExactlyOnceWith(BUSY_NOTE)
+    expect(again.react).not.toHaveBeenCalled()
+    const answered = { ...escalation, id: 'answered', createdTimestamp: 1 }
+    const quietThread = existingThread('answered-thread', answered)
+    const fixIt = reply('fix-it', 'escalations', 'Fix it.', { messageId: 'answered', type: 0 },
+      async () => ({ ...answered, thread: quietThread }))
+    await receive(fixIt)
+    expect(quietThread.send).not.toHaveBeenCalled()
+    expect(sent.at(-1)).toMatchObject({
+      threadId: 'answered-thread', followUp: 'Fix it.', message: expect.stringContaining('its precheck failed'),
+    })
+    sent.pop()
+    const alertReply = reply('alert-reply', 'alerts', 'still broken?', { messageId: 'alert', type: 0 }, async () => escalation)
+    await receive(alertReply)
+    expect(alertReply.channel.messages.fetch).not.toHaveBeenCalled()
+    const sticker = reply('sticker', 'escalations', '', { messageId: 'escalation', type: 0 }, async () => escalation)
+    await receive(sticker)
+    expect(escalation.startThread).toHaveBeenCalledOnce()
+    expect(sticker.startThread).toHaveBeenCalledOnce()
+    expect(sent.pop()).toMatchObject({ message: '', threadId: 'sticker-thread' })
+    const unthreaded = reply('unthreaded', 'quoted', 'why?', { messageId: 'escalation', type: 0 }, async () => escalation)
+    await receive(unthreaded)
+    const quoted = sent.pop()
+    expect(quoted).toMatchObject({ message: expect.stringContaining('Request from luca: why?'), messageId: 'escalation' })
+    expect(quoted).not.toHaveProperty('threadId')
+    const plain = reply('plain', 'escalations', 'anything new?', null as unknown as object, async () => escalation)
+    await receive(plain)
+    expect(plain.channel.messages.fetch).not.toHaveBeenCalled()
+    expect(sent.pop()).toMatchObject({ message: 'anything new?', threadId: 'plain-thread', messageId: 'plain' })
+
+    expect(sent[0]).toMatchObject({ messageId: 'escalation' })
+    expect(sent.map(s => [s.message, s.threadId])).toEqual([
+      ['**superfan tour-performance**: its precheck failed\n\nRequest from luca: what happened here?', 'escalation-thread'],
+      ['what happened here?', 'unreadable-thread'],
+      ['what happened here?', 'forwarded-thread'],
+      ['still broken?', undefined],
+    ])
   })
 
   it('reuses each server answer nonce when the gateway retries in the original report thread', async () => {

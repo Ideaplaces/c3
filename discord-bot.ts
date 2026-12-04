@@ -1,6 +1,6 @@
 import { ensureToolPath } from './src/lib/env-path.js'
 ensureToolPath()
-import { Client, GatewayIntentBits, TextChannel, ThreadAutoArchiveDuration, type Message, type ThreadChannel } from 'discord.js'
+import { Client, GatewayIntentBits, MessageReferenceType, TextChannel, ThreadAutoArchiveDuration, type Message, type ThreadChannel } from 'discord.js'
 import fs from 'fs'
 import path from 'path'
 import http from 'http'
@@ -11,6 +11,7 @@ import {
   shouldFireMention,
   stripMention,
   composeMentionText,
+  composeChannelText,
   extractDiscordText,
   threadNameFor,
   formatSessionResult,
@@ -127,7 +128,8 @@ function toLike(msg: Message): DiscordMessageLike {
     webhookId: msg.webhookId,
     authorIsBot: msg.author.bot,
     mentionsBot: client.user ? msg.mentions.users.has(client.user.id) : false,
-    referencedMessageId: msg.reference?.messageId ?? null,
+    // A forward also carries a reference, but it is a copy from elsewhere, not a reply to that message.
+    referencedMessageId: msg.reference?.type === MessageReferenceType.Forward ? null : msg.reference?.messageId ?? null,
   }
 }
 
@@ -179,7 +181,20 @@ async function handleMessage(msg: Message, source: 'gateway' | 'replay') {
     text = composeMentionText(toLike(subject), msg.author.username, request)
   } else {
     if (!shouldFire(trigger, like)) return skipChannelTrigger('message does not match the trigger')
-    text = extractDiscordText(like)
+    const referenced = trigger.replyContext && like.referencedMessageId
+      ? await msg.channel.messages.fetch(like.referencedMessageId).catch(() => null)
+      : null
+    text = composeChannelText(like, referenced ? toLike(referenced) : null, msg.author.username)
+    if (referenced && extractDiscordText(like)) {
+      // The thread opens on the replied-to message, so a later reply in it still has it as the starter.
+      subject = referenced
+      // A second reply to a message that already has its thread joins that conversation:
+      // the same busy check and resume as a reply inside the thread, never a parallel session.
+      const existing = trigger.thread
+        ? referenced.thread ?? (referenced.hasThread ? (await msg.channel.messages.fetch(referenced.id).catch(() => null))?.thread : null)
+        : null
+      if (existing) return handleThreadReply(msg, trigger, existing)
+    }
   }
   console.log(`[Bot] ${source} message ${msg.id} in ${trigger.name} from ${msg.author.username}: ${text.slice(0, 100).replace(/\n/g, ' ')}`)
 
@@ -293,9 +308,9 @@ const startingThreads = new Set<string>()
  * ignored because a thread is not the trigger's channel. One session per thread at
  * a time: a second one could not see the first one's answer.
  */
-async function handleThreadReply(msg: Message, trigger: BotChannelTrigger) {
-  if (!msg.channel.isThread()) return
-  const thread = msg.channel
+async function handleThreadReply(msg: Message, trigger: BotChannelTrigger, replyTo?: ThreadChannel) {
+  const thread = replyTo ?? (msg.channel.isThread() ? msg.channel : null)
+  if (!thread) return
   if (startingThreads.has(thread.id) || threadBusy(pendingSessions.values(), thread.id, Date.now())) {
     await thread.send(BUSY_NOTE).catch(() => {})
     return

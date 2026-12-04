@@ -168,7 +168,7 @@ message and every reply goes there; a person replying inside that thread (any
 thread under the channel) starts a follow-up session that gets the thread so far
 as context and answers in the same thread, one session per thread at a time.
 `routeMessage` in `src/lib/discord-bot/logic.ts` decides, and leaves out bots,
-system messages, mention triggers and webhook-pinned triggers. `discordBotToken` (usually `${VAR}`) is
+system messages, mention triggers and webhook-pinned triggers. `replyContext: true` makes a person's Discord reply in the channel about the message it replies to: the thread opens on that message and the session text is that message, then `Request from <author>: <words>`. It is opt-in because a precheck reading `C3_MESSAGE` (alerts-production's signature check) would see the quoted message; a forwarded message or an empty reply gets no context. `discordBotToken` (usually `${VAR}`) is
 what the webhook route posts the completion notice with, since the reply has
 to come from the bot that is a member of that server. Embeds and attachments
 are folded into the session text; a report posted as an embed used to reach

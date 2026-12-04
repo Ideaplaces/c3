@@ -51,6 +51,12 @@ export interface BotChannelTrigger {
    * applies to the subject, not to the reply.
    */
   mention?: boolean
+  /**
+   * When true, a person's Discord reply in the channel is about the message it
+   * replies to: the thread opens on that message and the session reads it first.
+   * Opt-in, because a precheck reading C3_MESSAGE would see the quoted message.
+   */
+  replyContext?: boolean
 }
 
 /**
@@ -79,6 +85,17 @@ export function stripMention(content: string, botUserId: string): string {
 export function composeMentionText(subject: DiscordMessageLike, author: string, request: string): string {
   const ask = request || 'Take care of this one.'
   return `${extractDiscordText(subject)}\n\nRequest from ${author}: ${ask}`
+}
+
+/**
+ * The session text for a message posted in a trigger's channel. A Discord reply
+ * ("what happened here?") means nothing without the message it points at, so
+ * that message comes first, the same shape as a mention request.
+ */
+export function composeChannelText(msg: DiscordMessageLike, referenced: DiscordMessageLike | null, author: string): string {
+  const text = extractDiscordText(msg)
+  // A sticker or an empty reply is not a request: it must not become "Take care of this one."
+  return referenced && text ? composeMentionText(referenced, author, text) : text
 }
 
 export const DEFAULT_BOT_NAME = 'default'
