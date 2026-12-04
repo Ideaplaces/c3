@@ -60,10 +60,12 @@ describe('runPrecheck protocol', () => {
 
   it('a gate killed on the timeout says it timed out, not exit -1', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    process.env.C3_PRECHECK_TIMEOUT_MS = '300'
+    // The budget covers starting bash as well as the echo: at 300ms a loaded CI runner
+    // killed the gate before it printed (run 47373437338). The sleep still outlasts it.
+    process.env.C3_PRECHECK_TIMEOUT_MS = '3000'
     vi.resetModules()
     const { runPrecheck: withShortTimeout } = await import('./precheck.js')
-    const r = await withShortTimeout('echo looking at origin; sleep 5', '/tmp')
+    const r = await withShortTimeout('echo looking at origin; sleep 30', '/tmp')
     delete process.env.C3_PRECHECK_TIMEOUT_MS
     expect(r.proceed).toBe(true)
     expect(r.broken).toBe(true)
@@ -74,5 +76,5 @@ describe('runPrecheck protocol', () => {
     expect(spy.mock.calls[0][0]).toContain('timed out after')
     expect(spy.mock.calls[0][0]).not.toContain('exit -1')
     spy.mockRestore()
-  })
+  }, 15_000)
 })
