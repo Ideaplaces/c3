@@ -75,7 +75,7 @@
   --color-popover: #0f172a;
   --color-popover-foreground: #f1f5f9;
 
-  /* Fonts - loaded via next/font/google */
+  /* Fonts - self-hosted via next/font/local (src/app/fonts) */
   --font-sans: var(--font-roboto), system-ui, sans-serif;
   --font-heading: var(--font-montserrat), system-ui, sans-serif;
   --font-mono: var(--font-jetbrains), 'Fira Code', ui-monospace, monospace;

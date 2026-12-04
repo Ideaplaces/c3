@@ -1,11 +1,14 @@
 import type { Metadata, Viewport } from 'next'
-import { Roboto, Montserrat, JetBrains_Mono } from 'next/font/google'
+import localFont from 'next/font/local'
 import { PostHogProvider } from './posthog-provider'
 import './globals.css'
 
-const roboto = Roboto({ subsets: ['latin'], weight: ['400', '500', '700'], variable: '--font-roboto' })
-const montserrat = Montserrat({ subsets: ['latin'], weight: ['400', '500', '700'], variable: '--font-montserrat' })
-const jetbrainsMono = JetBrains_Mono({ subsets: ['latin'], weight: ['400', '500', '700'], variable: '--font-jetbrains' })
+// Self-hosted variable files (google/fonts, subset to latin, latin-ext and cyrillic).
+// next/font/google fetches from Google at build time, and a bad response there failed
+// the 2026-12-04 deploy with nothing changed in C3.
+const roboto = localFont({ src: './fonts/roboto-wght.woff2', weight: '100 900', variable: '--font-roboto' })
+const montserrat = localFont({ src: './fonts/montserrat-wght.woff2', weight: '100 900', variable: '--font-montserrat' })
+const jetbrainsMono = localFont({ src: './fonts/jetbrains-mono-wght.woff2', weight: '100 800', variable: '--font-jetbrains' })
 
 export const viewport: Viewport = {
   width: 'device-width',
