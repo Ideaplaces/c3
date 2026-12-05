@@ -115,6 +115,9 @@ function recoverTurn(answer: SlackAnswer): { events: BufferedSessionEvent[]; rea
   return { events, reason: complete ? 'completed' : interrupted }
 }
 
+/** A final message of exactly this word means the thread gets no answer. */
+export const NO_REPLY = 'NO_REPLY'
+
 async function attemptDelivery(
   file: string, key: string, live?: { trigger: SlackTrigger; reason: string },
 ): Promise<void> {
@@ -149,6 +152,13 @@ async function attemptDelivery(
       const summary = failure.failed
         ? `**Agent session failed**\n\n${failure.reason}`
         : extractSessionSummary(run.events, reason, 12_000)
+      // The agent read the reply as conversation, not a request: post nothing.
+      if (!failure.failed && summary.trim() === NO_REPLY) {
+        answer.delivered = true
+        saveSlackDelivery(file, key, answer)
+        console.log(`[Slack Answer] Session ${answer.sessionId} chose ${NO_REPLY} for ${answer.replyId}`)
+        return
+      }
       answer.chunks = slackReportChunks(formatSlackReport(summary, trigger) || 'Session completed.')
       saveSlackDelivery(file, key, answer)
     }

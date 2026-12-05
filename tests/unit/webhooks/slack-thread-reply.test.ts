@@ -255,6 +255,14 @@ describe('Slack thread reply webhook and answer delivery', () => {
     expect(slack).toHaveBeenCalledOnce()
   })
 
+  it('posts nothing when the final message is exactly NO_REPLY', async () => {
+    const { sessionId } = await (await post()).json()
+    manager.getRunEvents.mockReturnValue([{ sessionId, message: assistant('NO_REPLY') }])
+    events.emit('session_ended', sessionId, 'completed')
+    await restartAndDrain()
+    expect(slack).not.toHaveBeenCalled()
+  })
+
   it('keeps the first answer through two 429s and delivers after the persisted Retry-After', async () => {
     let now = Date.now()
     vi.spyOn(Date, 'now').mockImplementation(() => now)
