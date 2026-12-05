@@ -78,11 +78,12 @@ export interface SlackTrigger extends ChannelTrigger {
   /** Cron trigger names allowed to publish reports to this channel. */
   reportAgents?: string[]
   /**
-   * Slack user IDs whose thread replies start or resume a session. When set,
-   * replies from anyone else are read as thread history and never forwarded,
-   * for channels where the team talks among themselves under a bot's report.
+   * Slack user IDs of the people whose messages start or resume a session,
+   * top-level and thread replies alike. Anyone else is ignored (their thread
+   * replies are still read as history). Bot and app messages are unaffected.
+   * Every Mentorly trigger is set to Chip alone (Chip, 2026-12-05).
    */
-  replyAuthors?: string[]
+  allowedAuthors?: string[]
   // When false, the webhook handler skips posting "session started" and
   // "investigation complete" replies in the alert channel thread. The agent
   // is then responsible for delivering the result itself (e.g. as a DM).

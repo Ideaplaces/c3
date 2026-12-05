@@ -5,7 +5,7 @@ import type { SlackTrigger } from './src/lib/triggers/config.js'
 import { resolveSlackToken } from './src/lib/webhooks/resolve-slack-token.js'
 import { forwardToC3, getMessageAuthor, hasBeenProcessed, markAsProcessed, slackConversationPage } from './src/lib/slack-poller/client.js'
 import { pollSlackThreads } from './src/lib/slack-poller/threads.js'
-import { filterCandidates, shouldProcessMessage, extractFullText, isProcessed, markProcessed } from './src/lib/slack-poller/logic.js'
+import { authorAllowed, filterCandidates, shouldProcessMessage, extractFullText, isProcessed, markProcessed } from './src/lib/slack-poller/logic.js'
 
 function loadLocalEnv() {
   try {
@@ -150,6 +150,11 @@ export async function pollChannel(trigger: SlackTrigger, state: PollerState, per
       : isProcessed(state.processed?.[trigger.channelId], msg.ts)
     if (alreadyProcessed) {
       console.log(`[Slack Poller] Skipping already-processed message ${msg.ts}`)
+      continue
+    }
+
+    if (!authorAllowed(msg, trigger.allowedAuthors)) {
+      console.log(`[Slack Poller] Ignoring message ${msg.ts} in ${trigger.name}: author ${msg.user} is not in allowedAuthors`)
       continue
     }
 

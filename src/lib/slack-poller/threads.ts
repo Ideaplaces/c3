@@ -49,7 +49,7 @@ async function forwardThreadReplies(trigger: SlackTrigger, token: string, readTo
     isBot: Boolean(message.bot_id || message.user === botUserId || message.subtype === 'bot_message'),
     content: threadText(message, message.user || 'someone'),
   })
-  for (const reply of repliesToForward(history, botUserId, trigger.replyAuthors)) {
+  for (const reply of repliesToForward(history, botUserId, trigger.allowedAuthors)) {
     if (!extractFullText(reply).trim() && !reply.files?.length) continue
     const author = await getMessageAuthor(token, reply.user)
     const followUp = threadText(reply, author)

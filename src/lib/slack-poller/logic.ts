@@ -112,6 +112,18 @@ export function threadsWithNewReplies(
   )
 }
 
+/**
+ * Whether a message may start or resume a session under a trigger's
+ * `allowedAuthors`. Bot and app messages (alerts, Intercom, NPS) always pass:
+ * the list gates people. A person not on the list is ignored, so a workspace
+ * member cannot drive an agent by posting in its channel.
+ */
+export function authorAllowed(message: SlackMessage, authors?: string[]): boolean {
+  if (!authors?.length) return true
+  if (message.bot_id || message.subtype === 'bot_message') return true
+  return Boolean(message.user && authors.includes(message.user))
+}
+
 export function repliesToForward(replies: SlackMessage[], botUserId: string, authors?: string[]): SlackMessage[] {
   const seen = new Set(replies.filter(reply => reply.reactions?.some(reaction =>
     reaction.name === PROCESSED_REACTION && reaction.users?.includes(botUserId),
@@ -120,7 +132,7 @@ export function repliesToForward(replies: SlackMessage[], botUserId: string, aut
     .filter(reply => reply.thread_ts && reply.ts !== reply.thread_ts
       && reply.user && reply.user !== botUserId && !reply.bot_id
       && (!reply.subtype || reply.subtype === 'thread_broadcast' || reply.subtype === 'file_share')
-      && (!authors?.length || authors.includes(reply.user)))
+      && authorAllowed(reply, authors))
     .filter(reply => {
       if (seen.has(reply.ts)) return false
       seen.add(reply.ts)

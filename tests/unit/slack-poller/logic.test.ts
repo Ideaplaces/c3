@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  authorAllowed,
   filterCandidates,
   hasProcessedReaction,
   checkCooldown,
@@ -59,11 +60,31 @@ describe('Slack report threads', () => {
     expect(repliesToForward([reply], 'UBOT')).toEqual([reply])
   })
 
-  it('forwards only the listed authors when replyAuthors is set', () => {
+  it('forwards only the listed authors when allowedAuthors is set', () => {
     const reply = (ts: string, user: string) => ({ text: 'reply', ts, thread_ts: '1.000001', user })
     const chip = reply('3.000001', 'UCHIP')
     expect(repliesToForward([reply('2.000001', 'UTEAM'), chip], 'UBOT', ['UCHIP'])).toEqual([chip])
     expect(repliesToForward([reply('2.000001', 'UTEAM'), chip], 'UBOT', [])).toHaveLength(2)
+  })
+})
+
+describe('authorAllowed', () => {
+  const msg = (fields: Partial<SlackMessage>): SlackMessage => ({ text: 'hi', ts: '1.000001', ...fields })
+
+  it('lets anyone through when no list is set', () => {
+    expect(authorAllowed(msg({ user: 'UTEAM' }))).toBe(true)
+    expect(authorAllowed(msg({ user: 'UTEAM' }), [])).toBe(true)
+  })
+
+  it('lets only listed people through when a list is set', () => {
+    expect(authorAllowed(msg({ user: 'UCHIP' }), ['UCHIP'])).toBe(true)
+    expect(authorAllowed(msg({ user: 'UTEAM' }), ['UCHIP'])).toBe(false)
+    expect(authorAllowed(msg({}), ['UCHIP'])).toBe(false)
+  })
+
+  it('always lets bot and app messages through', () => {
+    expect(authorAllowed(msg({ bot_id: 'B1' }), ['UCHIP'])).toBe(true)
+    expect(authorAllowed(msg({ subtype: 'bot_message' }), ['UCHIP'])).toBe(true)
   })
 })
 
