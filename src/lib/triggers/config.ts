@@ -77,6 +77,12 @@ export interface SlackTrigger extends ChannelTrigger {
   slackThreadReadToken?: string
   /** Cron trigger names allowed to publish reports to this channel. */
   reportAgents?: string[]
+  /**
+   * Slack user IDs whose thread replies start or resume a session. When set,
+   * replies from anyone else are read as thread history and never forwarded,
+   * for channels where the team talks among themselves under a bot's report.
+   */
+  replyAuthors?: string[]
   // When false, the webhook handler skips posting "session started" and
   // "investigation complete" replies in the alert channel thread. The agent
   // is then responsible for delivering the result itself (e.g. as a DM).

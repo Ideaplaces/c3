@@ -58,6 +58,13 @@ describe('Slack report threads', () => {
     }
     expect(repliesToForward([reply], 'UBOT')).toEqual([reply])
   })
+
+  it('forwards only the listed authors when replyAuthors is set', () => {
+    const reply = (ts: string, user: string) => ({ text: 'reply', ts, thread_ts: '1.000001', user })
+    const chip = reply('3.000001', 'UCHIP')
+    expect(repliesToForward([reply('2.000001', 'UTEAM'), chip], 'UBOT', ['UCHIP'])).toEqual([chip])
+    expect(repliesToForward([reply('2.000001', 'UTEAM'), chip], 'UBOT', [])).toHaveLength(2)
+  })
 })
 
 describe('filterCandidates', () => {

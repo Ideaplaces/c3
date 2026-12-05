@@ -112,14 +112,15 @@ export function threadsWithNewReplies(
   )
 }
 
-export function repliesToForward(replies: SlackMessage[], botUserId: string): SlackMessage[] {
+export function repliesToForward(replies: SlackMessage[], botUserId: string, authors?: string[]): SlackMessage[] {
   const seen = new Set(replies.filter(reply => reply.reactions?.some(reaction =>
     reaction.name === PROCESSED_REACTION && reaction.users?.includes(botUserId),
   )).map(reply => reply.ts))
   return replies
     .filter(reply => reply.thread_ts && reply.ts !== reply.thread_ts
       && reply.user && reply.user !== botUserId && !reply.bot_id
-      && (!reply.subtype || reply.subtype === 'thread_broadcast' || reply.subtype === 'file_share'))
+      && (!reply.subtype || reply.subtype === 'thread_broadcast' || reply.subtype === 'file_share')
+      && (!authors?.length || authors.includes(reply.user)))
     .filter(reply => {
       if (seen.has(reply.ts)) return false
       seen.add(reply.ts)
