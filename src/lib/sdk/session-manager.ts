@@ -481,7 +481,9 @@ export class SessionManager extends EventEmitter {
         projectPath: active?.projectPath ?? '',
         model: active?.model ?? '',
       })
-      if (message.subtype === 'success') {
+      // The SDK can send subtype "success" with is_error set (an expired login at the first call):
+      // that run did nothing, so it is an error, and a chain must not fire its next link on it.
+      if (message.subtype === 'success' && !message.is_error) {
         updateSession(sessionId, {
           turnCount: message.num_turns,
           totalCostUsd: message.total_cost_usd,
@@ -492,7 +494,7 @@ export class SessionManager extends EventEmitter {
           turnCount: message.num_turns,
           totalCostUsd: message.total_cost_usd,
           status: 'error',
-          errorMessage: message.errors?.[0],
+          errorMessage: message.subtype === 'success' ? message.result : message.errors?.[0],
         })
       }
     }

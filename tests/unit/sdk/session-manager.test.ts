@@ -129,6 +129,22 @@ describe('SessionManager', () => {
       expect(session!.status).toBe('completed')
     })
 
+    it('marks a run whose result is an error as error, even when its subtype says success', async () => {
+      // 2 December 2026: an expired login ended runs with subtype success and is_error true; the
+      // session read "completed", so a chain fired its next link after a run that did nothing.
+      mockMessages = [
+        { type: 'system', subtype: 'init', session_id: 'ccc-uuid-1234', model: 'claude-sonnet-4-6', permissionMode: 'bypassPermissions', tools: [], cwd: '/test' },
+        { type: 'result', subtype: 'success', session_id: 'ccc-uuid-1234', num_turns: 1, total_cost_usd: 0, duration_ms: 100, duration_api_ms: 0, is_error: true, result: 'Failed to authenticate: this login reached its time limit', stop_reason: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, server_tool_use_input_tokens: 0 }, modelUsage: {}, permission_denials: [], uuid: 'u1' },
+      ]
+
+      await manager.startSession({ projectPath: '/home/user/project', prompt: 'hello', permissionMode: 'bypassPermissions' })
+      await new Promise((r) => setTimeout(r, 50))
+
+      const session = getSession('ccc-uuid-1234')
+      expect(session!.status).toBe('error')
+      expect(session!.errorMessage).toBe('Failed to authenticate: this login reached its time limit')
+    })
+
     it('pins the default model in the SDK options when the caller specifies none', async () => {
       const { DEFAULT_MODEL } = await import('@/lib/models')
       mockMessages = [
