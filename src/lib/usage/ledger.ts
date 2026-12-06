@@ -57,9 +57,11 @@ interface ResultLike {
  */
 function resultStatus(result: ResultLike): string {
   if (!result.is_error) return result.subtype
-  const text = result.result || result.errors?.[0] || ''
-  const firstLine = text.split(/\r?\n|\u2028|\u2029/).map(l => l.trim()).find(l => l) ?? ''
-  return (firstLine ? `error: ${firstLine}` : `error: ${result.subtype}`).slice(0, 200)
+  const firstLine = (text: string | undefined) =>
+    (text ?? '').split(/\r?\n|\u2028|\u2029|\u0085/).map(l => l.trim()).find(l => l) ?? ''
+  const line = firstLine(result.result) || firstLine(result.errors?.[0]) || result.subtype
+  // Cut by code point, so a 200 character cap never splits an emoji into half a surrogate pair.
+  return Array.from(`error: ${line}`).slice(0, 200).join('')
 }
 
 export function recordFromResult(

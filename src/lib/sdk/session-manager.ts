@@ -171,10 +171,13 @@ export class SessionManager extends EventEmitter {
           this.reportedQueries.add(active.query)
           this.cleanupSessionState(sid)
           const isRecovery = reason === 'hung-iterator-recovered'
-          updateSession(sid, {
-            status: isRecovery ? 'completed' : 'error',
-            ...(isRecovery ? {} : { errorMessage: `${reason}: no SDK events within timeout` }),
-          })
+          // A recovered hang keeps an error its result already recorded, so a chain does not hand on.
+          if (!(isRecovery && getSession(sid)?.status === 'error')) {
+            updateSession(sid, {
+              status: isRecovery ? 'completed' : 'error',
+              ...(isRecovery ? {} : { errorMessage: `${reason}: no SDK events within timeout` }),
+            })
+          }
           this.emit('session_ended', sid, reason)
         }
       }, 30_000)

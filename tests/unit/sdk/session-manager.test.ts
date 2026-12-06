@@ -444,6 +444,19 @@ describe('SessionManager', () => {
       expect(manager.isSessionActive(sid)).toBe(true)
     })
 
+    it('keeps the error of an error result when its iterator then hangs and is recovered', async () => {
+      const { query } = await import('@anthropic-ai/claude-agent-sdk')
+      const hung = (async function* () {
+        yield { session_id: sid, type: 'result', subtype: 'success', is_error: true, result: 'Failed to authenticate', num_turns: 1, total_cost_usd: 0 }
+        await new Promise<void>(() => {})
+      })()
+      vi.mocked(query).mockReturnValueOnce(Object.assign(hung, { streamInput: vi.fn() }) as never)
+      await manager.startSession({ projectPath: '/p', prompt: 'x', permissionMode: 'default' })
+      await vi.advanceTimersByTimeAsync(HUNG_AFTER_MS + 60_000 + 31_000)
+      expect(getSession(sid)!.status).toBe('error')
+      expect(getSession(sid)!.errorMessage).toBe('Failed to authenticate')
+    })
+
     it('does not force-end a resumed session with the earlier run watchdog', async () => {
       const { query } = await import('@anthropic-ai/claude-agent-sdk')
       const ended: string[] = []

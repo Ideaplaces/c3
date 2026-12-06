@@ -77,6 +77,23 @@ describe('recordFromResult', () => {
     expect(r.status).toBe('error: first')
   })
 
+  it('prefers the result text over the errors list, and falls back to errors when the text is blank', () => {
+    const both = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'from result', errors: ['from errors'] }, meta)
+    expect(both.status).toBe('error: from result')
+    const blank = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: ' \r\n ', errors: ['fallback'] }, meta)
+    expect(blank.status).toBe('error: fallback')
+  })
+
+  it('cuts at a paragraph separator on its own', () => {
+    const r = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'first\u2029second' }, meta)
+    expect(r.status).toBe('error: first')
+  })
+
+  it('never leaves half an emoji at the cap', () => {
+    const r = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'x'.repeat(192) + '\u{1F600}tail' }, meta)
+    expect(r.status).toBe(`error: ${'x'.repeat(192)}\u{1F600}`)
+  })
+
   it('caps an error status at 200 characters, prefix included', () => {
     const r = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'x'.repeat(300) }, meta)
     expect(r.status).toBe(`error: ${'x'.repeat(193)}`)
