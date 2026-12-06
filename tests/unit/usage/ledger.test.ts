@@ -57,6 +57,21 @@ describe('recordFromResult', () => {
     expect(r.status).toBe('error: Failed to authenticate: this login reached its time limit and cannot be renewed.')
   })
 
+  it.each([
+    ['no result text', undefined, 'success', 'error: success'],
+    ['blank result text', '  \r\n ', 'success', 'error: success'],
+    ['a leading blank line', '\r\n  Usage limit reached  \r\nmore', 'success', 'error: Usage limit reached'],
+    ['another subtype', 'boom', 'error_during_execution', 'error: boom'],
+  ])('records an error result with %s', (_name, result, subtype, status) => {
+    const r = recordFromResult({ subtype, is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result }, meta)
+    expect(r.status).toBe(status)
+  })
+
+  it('caps an error status at 200 characters, prefix included', () => {
+    const r = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'x'.repeat(300) }, meta)
+    expect(r.status).toBe(`error: ${'x'.repeat(193)}`)
+  })
+
   it('keeps success for a result that is not an error', () => {
     const r = recordFromResult({ subtype: 'success', is_error: false, num_turns: 3, duration_ms: 10, total_cost_usd: 0, result: 'done' }, meta)
     expect(r.status).toBe('success')

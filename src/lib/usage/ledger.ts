@@ -56,7 +56,7 @@ interface ResultLike {
  */
 function resultStatus(result: ResultLike): string {
   if (!result.is_error) return result.subtype
-  const firstLine = (result.result ?? '').split('\n')[0].trim()
+  const firstLine = (result.result ?? '').split(/\r?\n/).map(l => l.trim()).find(l => l) ?? ''
   return (firstLine ? `error: ${firstLine}` : `error: ${result.subtype}`).slice(0, 200)
 }
 
