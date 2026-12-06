@@ -43,6 +43,24 @@ describe('recordFromResult', () => {
     expect(r.contextTokens).toBe(0)
     expect(r.status).toBe('error_during_execution')
   })
+
+  it('records an error result as an error even when its subtype says success', () => {
+    // 2 December 2026: an expired login ended four TourCockpit runs at their first call. The SDK
+    // sent subtype "success" with is_error true, and the ledger wrote "success" for all four.
+    const r = recordFromResult(
+      {
+        subtype: 'success', is_error: true, num_turns: 1, duration_ms: 5_000, total_cost_usd: 0,
+        result: 'Failed to authenticate: this login reached its time limit and cannot be renewed.\nRun `claude auth login`',
+      },
+      meta,
+    )
+    expect(r.status).toBe('error: Failed to authenticate: this login reached its time limit and cannot be renewed.')
+  })
+
+  it('keeps success for a result that is not an error', () => {
+    const r = recordFromResult({ subtype: 'success', is_error: false, num_turns: 3, duration_ms: 10, total_cost_usd: 0, result: 'done' }, meta)
+    expect(r.status).toBe('success')
+  })
 })
 
 describe('median', () => {

@@ -41,10 +41,23 @@ interface ModelUsageLike {
 
 interface ResultLike {
   subtype: string
+  is_error?: boolean
+  result?: string
   num_turns: number
   duration_ms: number
   total_cost_usd: number
   modelUsage?: Record<string, ModelUsageLike>
+}
+
+/**
+ * The SDK can end a run with subtype "success" and is_error true (an expired login, an API
+ * refusal at the first call). The ledger says "error" for those, with the first line of the
+ * result, so a reading of the ledger never counts a run that did nothing as a success.
+ */
+function resultStatus(result: ResultLike): string {
+  if (!result.is_error) return result.subtype
+  const firstLine = (result.result ?? '').split('\n')[0].trim()
+  return (firstLine ? `error: ${firstLine}` : `error: ${result.subtype}`).slice(0, 200)
 }
 
 export function recordFromResult(
@@ -64,7 +77,7 @@ export function recordFromResult(
     label: meta.label,
     projectPath: meta.projectPath,
     model: meta.model,
-    status: result.subtype,
+    status: resultStatus(result),
     turns: result.num_turns,
     durationMs: result.duration_ms,
     inputTokens: sum.input,
