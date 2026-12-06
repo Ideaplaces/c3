@@ -43,6 +43,7 @@ interface ResultLike {
   subtype: string
   is_error?: boolean
   result?: string
+  errors?: string[]
   num_turns: number
   duration_ms: number
   total_cost_usd: number
@@ -56,7 +57,8 @@ interface ResultLike {
  */
 function resultStatus(result: ResultLike): string {
   if (!result.is_error) return result.subtype
-  const firstLine = (result.result ?? '').split(/\r?\n/).map(l => l.trim()).find(l => l) ?? ''
+  const text = result.result || result.errors?.[0] || ''
+  const firstLine = text.split(/\r?\n|\u2028|\u2029/).map(l => l.trim()).find(l => l) ?? ''
   return (firstLine ? `error: ${firstLine}` : `error: ${result.subtype}`).slice(0, 200)
 }
 

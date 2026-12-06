@@ -67,6 +67,16 @@ describe('recordFromResult', () => {
     expect(r.status).toBe(status)
   })
 
+  it('takes the SDK errors list when the result has no text', () => {
+    const r = recordFromResult({ subtype: 'error_during_execution', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, errors: ['Something went wrong'] }, meta)
+    expect(r.status).toBe('error: Something went wrong')
+  })
+
+  it('cuts the error at a line or paragraph separator, which Python readers split on', () => {
+    const r = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'first\u2028second\u2029third' }, meta)
+    expect(r.status).toBe('error: first')
+  })
+
   it('caps an error status at 200 characters, prefix included', () => {
     const r = recordFromResult({ subtype: 'success', is_error: true, num_turns: 0, duration_ms: 1, total_cost_usd: 0, result: 'x'.repeat(300) }, meta)
     expect(r.status).toBe(`error: ${'x'.repeat(193)}`)
