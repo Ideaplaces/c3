@@ -484,6 +484,21 @@ describe('Discord answerable posts', () => {
     }
   })
 
+  it('continues the same DM conversation when the owner Replies to the bot answer, not the post', async () => {
+    await register(request('inbox', { sourceChannelId: 'dm', sourceMessageId: 'post-dm', text: head, origin: continuation }))
+    await import('../../discord-bot')
+    const receive = listeners.get('messageCreate')!
+    const answer = message('answer-1', 'The first answer.', { id: 'chip-bot', username: 'Chip Bot', bot: true })
+    const channel = { id: 'dm', type: 1, isThread: () => false, messages: { fetch: vi.fn().mockResolvedValue(answer) } }
+    await receive({ ...message('reply-1', 'Continue'), channelId: 'dm', channel })
+    const sessionId = threadStore.sessionForThread('post-dm')!.sessionId
+    expect(manager.startSession).toHaveBeenCalledTimes(1)
+    await finish(sessionId, 'The first answer.')
+    await receive({ ...message('reply-2', 'And then?'), channelId: 'dm', channel, reference: { type: 0, messageId: 'answer-1' } })
+    expect(manager.startSession).toHaveBeenCalledTimes(1)
+    expect(manager.resumeSession).toHaveBeenCalledExactlyOnceWith(sessionId, expect.stringContaining('And then?'), expect.anything())
+  })
+
   it('refreshes DM recency on a referenced reply to an older registered post', async () => {
     const now = Date.now()
     vi.setSystemTime(now - 30 * 86_400_000)

@@ -5,7 +5,7 @@ import { getChannelTrigger, loadPromptTemplate } from '@/lib/triggers/config'
 import { runPrecheck } from '@/lib/triggers/precheck'
 import { recordSkippedRun } from '@/lib/usage'
 import { nonceFor, postDiscordMessage } from '@/lib/webhooks/discord-mirror'
-import { archiveThread, directMessageConversation, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
+import { archiveThread, directMessageConversation, sessionForThread, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
 import { detectSessionFailure } from '@/lib/webhooks/failure-detector'
 import { handleHomeReply } from '@/lib/webhooks/home-thread'
 import { extractSessionSummary, resumeOrStart, withThreadLock } from '@/lib/webhooks/thread-session'
@@ -52,7 +52,9 @@ export async function POST(request: Request) {
       return Response.json({ error: 'Expected a verified direct reply target' }, { status: 400 })
     }
     return await withThreadLock(`discord-dm-reply:${messageId}`, async () => {
-      const conversationId = directMessage.targetId ?? directMessageConversation(channelId, messageId)
+      // A Reply to the bot's own answer (not a registered post) continues the conversation that answer belongs to.
+      const target = directMessage.targetId && sessionForThread(directMessage.targetId) ? directMessage.targetId : undefined
+      const conversationId = target ?? directMessageConversation(channelId, messageId) ?? directMessage.targetId
       if (!conversationId) return Response.json({ status: 'ignored' })
       const token = process.env.DISCORD_BOT_TOKEN
       const handled = await handleHomeReply({
