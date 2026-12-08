@@ -1,10 +1,11 @@
+import { extractDiscordDrafts } from '@/lib/discord-bot/drafts'
 import { formatSessionResult } from '@/lib/discord-bot/logic'
 import { sessionManager } from '@/lib/sdk/session-manager'
 import { getChannelTrigger, loadPromptTemplate } from '@/lib/triggers/config'
 import { runPrecheck } from '@/lib/triggers/precheck'
 import { recordSkippedRun } from '@/lib/usage'
 import { nonceFor, postDiscordMessage } from '@/lib/webhooks/discord-mirror'
-import { archiveThread, isHomeThreadLabel, sessionForThread, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
+import { archiveThread, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
 import { detectSessionFailure } from '@/lib/webhooks/failure-detector'
 import { handleHomeReply } from '@/lib/webhooks/home-thread'
 import { extractSessionSummary, resumeOrStart, withThreadLock } from '@/lib/webhooks/thread-session'
@@ -17,12 +18,17 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json()
-  const { channelId, message, author, messageId, threadId, threadCreated, followUp, homeThread, originReply, callbackUrl } = body as {
+  const {
+    channelId, message, author, messageId, threadId, threadCreated, followUp,
+    homeThread, originReply, callbackUrl, starterText, starterAuthorIsBot,
+  } = body as {
     channelId?: string; message?: string; author?: string; messageId?: string; threadId?: string; threadCreated?: boolean
     callbackUrl?: string
     /** The person's new message alone, the original session already has the context. */
     followUp?: string
     homeThread?: boolean
+    starterText?: string
+    starterAuthorIsBot?: boolean
     /** The reply's own thread when a trigger is configured directly on it. */
     originReply?: { threadId: string; parentChannelId?: string | null; messageId: string; text: string }
   }
@@ -37,24 +43,19 @@ export async function POST(request: Request) {
   let parentTrigger = trigger
   if (originReply) parentTrigger = originReply.parentChannelId ? getChannelTrigger(originReply.parentChannelId) : null
   if (replyThreadId && isThreadReply && !parentTrigger?.thread) {
-    const link = sessionForThread(replyThreadId)
-    if (link && isHomeThreadLabel(link.trigger)) {
-      const replyText = originReply?.text ?? reply
-      if (!replyText?.trim()) return Response.json({ status: 'ignored' })
-      const replyMessageId = originReply?.messageId ?? messageId
-      if (typeof replyMessageId !== 'string' || !replyMessageId.trim()) {
-        return Response.json({ error: 'Missing messageId for a linked reply' }, { status: 400 })
-      }
-      const configuredToken = homeThread === true && !originReply ? undefined : trigger?.discordBotToken
-      const token = configuredToken || process.env.DISCORD_BOT_TOKEN
-      return await handleHomeReply({
-        threadId: replyThreadId, link, messageId: replyMessageId, reply: replyText, author: author || 'someone', token,
-        onEnded: (sessionId, reason, projectPath) => postSessionResult({
-          sessionId, reason, projectPath, channelId, threadId: replyThreadId, messageId: replyMessageId, callbackUrl,
-          token, webhookTrigger: false,
-        }),
-      })
-    }
+    const replyMessageId = originReply?.messageId ?? messageId
+    const configuredToken = homeThread === true && !originReply ? undefined : trigger?.discordBotToken
+    const token = configuredToken || process.env.DISCORD_BOT_TOKEN
+    const handled = await handleHomeReply({
+      channelId: originReply?.parentChannelId || channelId,
+      threadId: replyThreadId, messageId: replyMessageId, reply: originReply?.text ?? reply, author: author || 'someone', token,
+      starterText: homeThread === true && starterAuthorIsBot === true && typeof starterText === 'string' ? starterText : undefined,
+      onEnded: (sessionId, reason, projectPath) => postSessionResult({
+        sessionId, reason, projectPath, channelId, threadId: replyThreadId, messageId: replyMessageId, callbackUrl,
+        token, webhookTrigger: false,
+      }),
+    })
+    if (handled) return handled
   }
   if (homeThread === true) return Response.json({ status: 'ignored' })
 
@@ -135,12 +136,17 @@ async function postSessionResult(options: {
     const events = sessionManager.getRunEvents(sessionId)
     const failure = detectSessionFailure(events, reason)
     const summary = extractSessionSummary(events, reason)
+    const { answer, drafts } = threadId && !failure.failed ? extractDiscordDrafts(summary) : { answer: summary, drafts: [] }
     const result = {
-      sessionId, reason, summary: summary.slice(0, 1500), projectPath, failed: failure.failed,
+      sessionId, reason, summary: answer.slice(0, 1500), projectPath, failed: failure.failed,
       failureReason: failure.failed ? failure.reason : undefined,
     }
 
     const nonce = messageId ? nonceFor(`${sessionId}:${messageId}`) : undefined
+    const pendingDrafts = drafts.map(({ content, index }) => ({
+      content, nonce: nonceFor(`${sessionId}:${messageId ?? threadId}:draft:${index}`),
+    }))
+    const archive = threadId && shouldArchiveThread({ webhookTrigger, failed: failure.failed, summary })
     let replied = false
     if (token && (threadId || messageId)) {
       const baseUrl = process.env.C3_BASE_URL || 'http://localhost:8347'
@@ -149,7 +155,14 @@ async function postSessionResult(options: {
       if (posted) {
         replied = true
         console.log(`[Webhook] Discord reply sent for session ${sessionId}`)
-        if (threadId && shouldArchiveThread({ webhookTrigger, failed: failure.failed, summary })) {
+        if (threadId) {
+          while (pendingDrafts.length) {
+            const draft = pendingDrafts[0]
+            if (!await postDiscordMessage(token, threadId, draft.content, undefined, undefined, draft.nonce)) break
+            pendingDrafts.shift()
+          }
+        }
+        if (threadId && !pendingDrafts.length && archive) {
           await archiveThread(token, threadId)
         }
       } else {
@@ -159,13 +172,29 @@ async function postSessionResult(options: {
 
     // The bot also receives the completion to clear its pending session.
     if (callbackUrl) {
-      await fetch(callbackUrl, {
+      const request = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...result, replied, nonce, messageId }),
-      })
+        body: JSON.stringify({
+          ...result, replied, nonce, messageId,
+          ...(pendingDrafts.length ? { drafts: pendingDrafts, archiveAfterReply: Boolean(archive) } : {}),
+        }),
+      }
+      const callback = await notifyGateway(callbackUrl, request, Boolean(pendingDrafts.length))
+      if (!callback.ok) console.error(`[Webhook] Discord callback for ${sessionId} failed: HTTP ${callback.status}`)
     }
   } catch (err) {
     console.error(`[Webhook] Discord completion failed for session ${sessionId}:`, err)
   }
+}
+
+async function notifyGateway(url: string, request: RequestInit, retryDraftDelivery: boolean): Promise<Response> {
+  try {
+    const response = await fetch(url, request)
+    if (!retryDraftDelivery || response.status < 500) return response
+  } catch (err) {
+    if (!retryDraftDelivery) throw err
+    console.warn('[Webhook] Lost Discord draft callback response, retrying:', err)
+  }
+  return await fetch(url, request)
 }

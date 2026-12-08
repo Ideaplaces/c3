@@ -58,7 +58,7 @@ const request = (route: string, body: object) => new Request(`${baseUrl}/api/web
 })
 
 const gatewayMessage = (id: string, channelId: string, parentId: string) => ({
-  id, channelId, channel: { id: channelId, parentId, isThread: () => true },
+  id, channelId, channel: { id: channelId, parentId, isThread: () => true, fetchStarterMessage: async () => null },
   author: { id: 'chip', username: 'Chip', bot: false }, content: 'How many passed?',
   system: false, embeds: [], attachments: new Map(), mentions: { users: new Map() }, react: vi.fn(),
 })
@@ -199,7 +199,9 @@ describe('Discord home report and reply flow', () => {
     manager.isSessionActive.mockReturnValueOnce(true)
     const busy = gatewayMessage('busy-reply', threadId, homeChannelId)
     await receive(busy)
-    expect(sendToThread).toHaveBeenCalledExactlyOnceWith(BUSY_NOTE, threadId)
+    expect(sendToThread).toHaveBeenCalledExactlyOnceWith({
+      content: BUSY_NOTE, nonce: nonceFor(`${threadId}:busy-reply:busy`), enforceNonce: true,
+    }, threadId)
     expect(busy.react).not.toHaveBeenCalled()
 
     const accepted = gatewayMessage('accepted-reply', threadId, homeChannelId)

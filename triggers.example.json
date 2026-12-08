@@ -20,6 +20,15 @@
       "enabled": true
     }
   },
+  "continuations": {
+    "default": {
+      "prompt": "discord-continuation.md",
+      "projectPath": "~/my-project",
+      "permissionMode": "default",
+      "model": "claude-sonnet-4-6",
+      "maxDurationMs": 600000
+    }
+  },
   "slack": {
     "my-slack-channel": {
       "name": "my-slack-channel",

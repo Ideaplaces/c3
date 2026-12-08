@@ -23,16 +23,30 @@ interface ActiveSession {
   maxDurationMs?: number
 }
 
-interface StartSessionParams {
+type StartSessionParams = {
   projectPath: string
   prompt: string
   permissionMode: string
   model?: string
-  sessionId?: string
   /** Who started it, for the usage ledger: `cron:<trigger>`, `slack:<trigger>`, `discord:<trigger>`, `web`. */
   label?: string
   /** The trigger's own duration cap in ms; unset means the process default. */
   maxDurationMs?: number
+} & ({ sessionId?: string; resume?: false } | { sessionId: string; resume: true })
+
+type ResumeSessionOptions = {
+  label?: string
+  maxDurationMs?: number
+  model?: string
+  permissionMode?: string
+  projectPath?: string
+}
+
+function permissionOptions(mode?: string): Pick<Options, 'permissionMode' | 'allowDangerouslySkipPermissions'> {
+  if (mode === 'acceptEdits' || mode === 'default' || mode === 'plan' || mode === 'dontAsk' || mode === 'auto') {
+    return { permissionMode: mode }
+  }
+  return { permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true }
 }
 
 // Classic stall: the SDK generator stops emitting events for this long → abort
@@ -206,7 +220,7 @@ export class SessionManager extends EventEmitter {
     const cleanEnv = agentEnv(process.env, sessionId, label)
 
     const options: Options = {
-      sessionId,
+      ...(params.resume ? { resume: sessionId } : { sessionId }),
       cwd: projectPath,
       abortController,
       includePartialMessages: true,
@@ -214,16 +228,7 @@ export class SessionManager extends EventEmitter {
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       env: cleanEnv,
       model: resolvedModel,
-    }
-
-    // Default to bypass. Can be overridden by the client.
-    if (permissionMode === 'acceptEdits') {
-      options.permissionMode = 'acceptEdits'
-    } else if (permissionMode === 'default') {
-      options.permissionMode = 'default'
-    } else {
-      options.permissionMode = 'bypassPermissions'
-      options.allowDangerouslySkipPermissions = true
+      ...permissionOptions(permissionMode),
     }
 
     // Track session in CCC overlay (for active session metadata)
@@ -279,7 +284,7 @@ export class SessionManager extends EventEmitter {
    * trigger resume its own session (a Discord thread follow-up) and still be
    * counted and capped as that trigger, not as an anonymous 'resume'.
    */
-  async resumeSession(sessionId: string, prompt: string, opts: { label?: string; maxDurationMs?: number; model?: string } = {}): Promise<void> {
+  async resumeSession(sessionId: string, prompt: string, opts: ResumeSessionOptions = {}): Promise<void> {
     const active = this.activeSessions.get(sessionId)
 
     if (active) {
@@ -301,7 +306,7 @@ export class SessionManager extends EventEmitter {
     // CCC passes sessionId to the SDK on start, so they share the same ID.
     // CLI sessions also use the SDK session ID as the session identifier.
     const sessionMeta = getSession(sessionId)
-    const projectPath = sessionMeta?.projectPath || ''
+    const projectPath = opts.projectPath ?? sessionMeta?.projectPath ?? ''
 
     const abortController = new AbortController()
 
@@ -318,9 +323,7 @@ export class SessionManager extends EventEmitter {
       systemPrompt: { type: 'preset', preset: 'claude_code' },
       env: cleanEnv,
       ...(projectPath && { cwd: projectPath }),
-      // Always bypass permissions. Single user, trusted environment.
-      permissionMode: 'bypassPermissions',
-      allowDangerouslySkipPermissions: true,
+      ...permissionOptions(opts.permissionMode),
     }
 
     const q = query({ prompt, options })

@@ -8,6 +8,9 @@ const { getActiveSession, getSession } = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/sdk/session-manager', () => ({ sessionManager: { getActiveSession } }))
 vi.mock('@/lib/store/sessions', () => ({ getSession }))
+vi.mock('@/lib/triggers/config', () => ({
+  getContinuationProfile: (name: string) => name === 'research' ? { prompt: 'research.md', projectPath: '/research' } : null,
+}))
 
 import { POST } from '@/app/api/webhooks/inbox/route'
 import { linkThread, sessionForThread } from '@/lib/webhooks/discord-threads'
@@ -21,6 +24,8 @@ function call(body: unknown, auth = 'Bearer s3cret') {
 }
 
 const valid = { sourceChannelId: 'C1', sourceMessageId: 'M1', text: 'Daily report', agent: 'cron:hint', sessionId: 'S1' }
+const local = { kind: 'local', sessionId: '213d2c04-43fe-4f01-92c9-12c7f5960030', cwd: '/worktree' }
+const continuation = { kind: 'continue', profile: 'research', context: 'The source report details' }
 
 describe('POST /api/webhooks/inbox', () => {
   let file: string
@@ -144,5 +149,46 @@ describe('POST /api/webhooks/inbox', () => {
     getActiveSession.mockReturnValue({ label: 'cron:daily' })
     mkdirSync(`${file}.tmp`)
     expect((await call(valid)).status).toBe(502)
+  })
+
+  it('links a local origin without an active C3 session', async () => {
+    expect(await (await call({ ...valid, origin: local })).json()).toEqual({ status: 'linked' })
+    expect(sessionForThread('M1')).toMatchObject({
+      sessionId: local.sessionId, trigger: 'local:213d2c04', projectPath: local.cwd, head: valid.text,
+    })
+    expect(getActiveSession).not.toHaveBeenCalled()
+  })
+
+  it('links a continuation origin with its context and post text', async () => {
+    expect(await (await call({ ...valid, origin: continuation })).json()).toEqual({ status: 'linked' })
+    expect(sessionForThread('M1')).toMatchObject({
+      sessionId: 'pending:M1', trigger: 'continue:research', head: valid.text, context: continuation.context,
+    })
+    for (const [sourceMessageId, context] of [['empty', ''], ['max', 'x'.repeat(8000)]]) {
+      expect((await call({ ...valid, sourceMessageId, origin: { ...continuation, context } })).status).toBe(200)
+      expect(sessionForThread(sourceMessageId)?.context).toBe(context)
+    }
+  })
+
+  it('rejects unknown continuation profiles and malformed origins', async () => {
+    for (const origin of [
+      { ...continuation, profile: 'unknown' }, { ...continuation, context: 'x'.repeat(8001) },
+      { ...local, cwd: 'relative' }, { ...local, sessionId: 'bad-id' }, null,
+    ]) {
+      expect((await call({ ...valid, origin })).status).toBe(400)
+    }
+    expect(sessionForThread('M1')).toBeNull()
+  })
+
+  it('keeps the first origin and treats an identical registration as a retry', async () => {
+    expect(await (await call({ ...valid, origin: continuation })).json()).toEqual({ status: 'linked' })
+    const saved = readFileSync(file, 'utf-8')
+    expect(await (await call({ ...valid, origin: continuation })).json()).toEqual({ status: 'already' })
+    for (const origin of [local, { ...continuation, context: 'New details' }]) {
+      const response = await call({ ...valid, origin })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ status: 'conflict' })
+    }
+    expect(readFileSync(file, 'utf-8')).toBe(saved)
   })
 })

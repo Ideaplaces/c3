@@ -1,6 +1,20 @@
+import { createHash } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { sessionManager } from '@/lib/sdk/session-manager'
-import { isHomeThreadLabel } from '@/lib/webhooks/discord-threads'
-import { linkHomeThread } from '@/lib/webhooks/home-thread'
+import { getContinuationProfile } from '@/lib/triggers/config'
+import { isReportThreadLabel, registerHomeThread, sessionForThread } from '@/lib/webhooks/discord-threads'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const nonempty = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim())
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function registered(status: ReturnType<typeof registerHomeThread>) {
+  return Response.json({ status }, { status: status === 'conflict' ? 409 : 200 })
+}
+
+function originKey(...fields: string[]): string {
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
 
 /**
  * The shared Discord poster calls this after posting a report, before a thread
@@ -18,23 +32,47 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: 'Body is not JSON' }, { status: 400 })
   }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+  if (!isRecord(body)) {
     return Response.json({ error: 'Expected a report object' }, { status: 400 })
   }
-  const { sourceChannelId, sourceMessageId, text, sessionId } = body as Record<string, unknown>
-  const nonempty = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim())
+  const { sourceChannelId, sourceMessageId, text, sessionId, origin } = body
   if (!nonempty(sourceChannelId) || !nonempty(sourceMessageId) || !nonempty(text)) {
     return Response.json({ error: 'sourceChannelId, sourceMessageId and text are required' }, { status: 400 })
   }
   if (sessionId !== undefined && !nonempty(sessionId)) {
     return Response.json({ error: 'sessionId must be a nonempty string' }, { status: 400 })
   }
+  if (origin !== undefined && !isRecord(origin)) return Response.json({ error: 'Invalid origin' }, { status: 400 })
 
   try {
-    const label = sessionId ? sessionManager.getActiveSession(sessionId)?.label : undefined
-    if (!sessionId || !isHomeThreadLabel(label)) return Response.json({ status: 'not-a-trigger-run' })
-    const status = linkHomeThread(sourceMessageId, sessionId, label)
-    return Response.json({ status }, { status: status === 'conflict' ? 409 : 200 })
+    if (!origin || origin.kind === 'c3') {
+      const label = sessionId ? sessionManager.getActiveSession(sessionId)?.label : undefined
+      if (!sessionId || !isReportThreadLabel(label)) return Response.json({ status: 'not-a-trigger-run' })
+      return registered(registerHomeThread(sourceMessageId, { sessionId, trigger: label }))
+    }
+    if (origin.kind === 'local') {
+      const { sessionId: id, cwd } = origin
+      if (typeof id !== 'string' || !UUID.test(id) || !nonempty(cwd) || !isAbsolute(cwd) || cwd.includes('\0')) {
+        return Response.json({ error: 'Local origin requires a session UUID and an absolute cwd' }, { status: 400 })
+      }
+      return registered(registerHomeThread(sourceMessageId, {
+        sessionId: id, trigger: `local:${id.slice(0, 8)}`, projectPath: cwd, head: text,
+        registration: originKey(sourceChannelId, 'local', id, cwd),
+      }))
+    }
+    if (origin.kind === 'continue') {
+      const { profile, context } = origin
+      if (!nonempty(profile) || typeof context !== 'string' || context.length > 8000) {
+        return Response.json({ error: 'Continuation origin requires a profile and context of at most 8000 characters' }, { status: 400 })
+      }
+      const registration = originKey(sourceChannelId, 'continue', profile, context)
+      if (sessionForThread(sourceMessageId)?.registration === registration) return registered('already')
+      if (!getContinuationProfile(profile)) return Response.json({ error: 'Unknown continuation profile' }, { status: 400 })
+      return registered(registerHomeThread(sourceMessageId, {
+        sessionId: `pending:${sourceMessageId}`, trigger: `continue:${profile}`, head: text, context, registration,
+      }))
+    }
+    return Response.json({ error: 'Unknown origin kind' }, { status: 400 })
   } catch (err) {
     console.error(`[Discord Home Thread] Could not link report ${sourceMessageId}:`, err)
     return Response.json({ error: 'Could not link report' }, { status: 502 })

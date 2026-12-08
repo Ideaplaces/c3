@@ -4,6 +4,9 @@ import { Client, GatewayIntentBits, MessageReferenceType, TextChannel, ThreadAut
 import fs from 'fs'
 import path from 'path'
 import http from 'http'
+import { completeSession, type PendingSession } from './src/lib/discord-bot/completion.js'
+import { ensureHomeReplyThread, fetchHomeStarter, fetchOwnReplyTarget } from './src/lib/discord-bot/home-reply.js'
+import { nonceFor } from './src/lib/webhooks/discord-mirror.js'
 import {
   DEFAULT_BOT_NAME,
   selectTriggersForBot,
@@ -14,7 +17,6 @@ import {
   composeChannelText,
   extractDiscordText,
   threadNameFor,
-  formatSessionResult,
   routeMessage,
   composeThreadText,
   threadBusy,
@@ -98,13 +100,8 @@ const BASE_URL = process.env.C3_BASE_URL || CCC_URL
 
 // Where to post when a session completes: the thread the bot opened, or the
 // channel as a reply to the triggering message.
-interface PendingSession {
-  channelId: string
-  messageId: string
-  threadId?: string
-  startedAt: number
-}
 const pendingSessions = new Map<string, PendingSession>()
+const registeringReplies = new Map<string, Promise<void>>()
 
 const client = new Client({
   intents: [
@@ -120,6 +117,11 @@ client.on('ready', () => {
   console.log(`[Bot] Watching ${triggers.length} channels: ${triggers.map(t => `${t.name}=${t.channelId}`).join(', ')}`)
 })
 
+function replyReference(msg: Message): string | null {
+  // Forwards also carry references, so only use the original message ID for replies.
+  return msg.reference?.type === MessageReferenceType.Forward ? null : msg.reference?.messageId ?? null
+}
+
 function toLike(msg: Message): DiscordMessageLike {
   return {
     content: msg.content,
@@ -128,8 +130,7 @@ function toLike(msg: Message): DiscordMessageLike {
     webhookId: msg.webhookId,
     authorIsBot: msg.author.bot,
     mentionsBot: client.user ? msg.mentions.users.has(client.user.id) : false,
-    // A forward also carries a reference, but it is a copy from elsewhere, not a reply to that message.
-    referencedMessageId: msg.reference?.type === MessageReferenceType.Forward ? null : msg.reference?.messageId ?? null,
+    referencedMessageId: replyReference(msg),
   }
 }
 
@@ -156,10 +157,11 @@ async function handleMessage(msg: Message, source: 'gateway' | 'replay') {
     : undefined
 
   async function skipChannelTrigger(reason: string) {
-    if (!originReply?.text) return { started: false, reason }
+    if (!originReply?.text || !msg.channel.isThread()) return { started: false, reason }
+    const starter = BOT_NAME === DEFAULT_BOT_NAME ? await fetchHomeStarter(client, msg.channel) : null
     const result = await startSession(msg, {
       channelId: msg.channelId, text: originReply.text, subjectId: msg.id, threadId: originReply.threadId,
-      followUp: originReply.text, homeThread: true, originReply,
+      followUp: originReply.text, homeThread: true, originReply, starterText: starter ? extractDiscordText(toLike(starter)) : undefined,
     })
     return result.reason === 'ignored' ? { started: false, reason } : result
   }
@@ -235,9 +237,16 @@ async function startSession(msg: Message, options: {
   followUp?: string
   threadCreated?: boolean
   homeThread?: boolean
+  starterText?: string
   originReply?: { threadId: string; parentChannelId: string | null; messageId: string; text: string }
 }) {
-  const { channelId, text, subjectId, threadId, announce, followUp, threadCreated = false, homeThread, originReply } = options
+  const { channelId, text, subjectId, threadId, announce, followUp, threadCreated = false, homeThread, originReply, starterText } = options
+  const replyId = originReply?.messageId ?? subjectId
+  let registered: (() => void) | undefined
+  if ((homeThread || originReply) && !registeringReplies.has(replyId)) {
+    // A fast completion may call back before the webhook sends us the session ID.
+    registeringReplies.set(replyId, new Promise<void>(resolve => { registered = resolve }))
+  }
   try {
     const response = await fetch(`${CCC_URL}/api/webhooks/discord`, {
       method: 'POST',
@@ -254,6 +263,8 @@ async function startSession(msg: Message, options: {
         threadCreated,
         followUp,
         homeThread,
+        starterText,
+        starterAuthorIsBot: starterText === undefined ? undefined : true,
         originReply,
         callbackUrl: `http://localhost:${BOT_PORT}/callback`,
       }),
@@ -264,17 +275,22 @@ async function startSession(msg: Message, options: {
     const busyThreadId = originReply?.threadId ?? threadId
     if (response.status === 409 && busyThreadId) {
       // The thread's session is still answering the previous message.
-      const thread = await client.channels.fetch(busyThreadId).catch(() => null)
-      if (thread?.isThread()) await thread.send(BUSY_NOTE).catch(() => {})
+      try {
+        const thread = await client.channels.fetch(busyThreadId)
+        const nonce = nonceFor(`${busyThreadId}:${msg.id}:busy`)
+        if (thread?.isThread()) await thread.send({ content: BUSY_NOTE, nonce, enforceNonce: true })
+      } catch (err) {
+        console.warn(`[Bot] Could not post busy notice in ${busyThreadId}:`, err)
+      }
       return { started: false, reason: 'thread session busy' }
     }
     if (response.ok && ['ignored', 'unavailable', 'already'].includes(data.status ?? '')) {
       return { started: false, reason: data.status }
     }
     if (response.ok && data.sessionId) {
-      const homeResume = data.status === 'resumed' && originReply
-      const pendingThreadId = homeResume ? originReply.threadId : threadId
-      const pendingMessageId = homeResume ? originReply.messageId : subjectId
+      const homeReply = originReply && (homeThread || data.status === 'resumed')
+      const pendingThreadId = homeReply ? originReply.threadId : threadId
+      const pendingMessageId = homeReply ? originReply.messageId : subjectId
       pendingSessions.set(`${data.sessionId}:${pendingMessageId}`, {
         channelId, messageId: pendingMessageId, threadId: pendingThreadId, startedAt: Date.now(),
       })
@@ -295,6 +311,11 @@ async function startSession(msg: Message, options: {
     console.error(`[Bot] Error calling CCC webhook:`, err)
     await react(msg, '❌')
     return { started: false, reason: String(err) }
+  } finally {
+    if (registered) {
+      registeringReplies.delete(replyId)
+      registered()
+    }
   }
 }
 
@@ -342,12 +363,18 @@ async function startThreadReply(msg: Message, thread: ThreadChannel, trigger: Bo
   return startSession(msg, { channelId: trigger.channelId, text, subjectId: msg.id, threadId: thread.id, followUp })
 }
 
-async function handleHomeThreadReply(msg: Message) {
-  if (!msg.channel.isThread() || !msg.channel.parentId) return
+async function handleHomeThreadReply(msg: Message, targetId?: string) {
   const followUp = extractDiscordText(toLike(msg))
   if (!followUp) return
+  const thread = msg.channel.isThread() ? msg.channel : null
+  const channelId = thread ? thread.parentId : msg.channelId
+  const threadId = thread?.id ?? targetId
+  if (!channelId || !threadId) return
+  const starter = thread ? await fetchHomeStarter(client, thread) : await fetchOwnReplyTarget(client, msg, threadId)
+  if (!thread && (!starter || !await ensureHomeReplyThread(client, starter, channelId, threadNameFor(toLike(starter))))) return
   await startSession(msg, {
-    channelId: msg.channel.parentId, text: followUp, subjectId: msg.id, threadId: msg.channel.id, followUp, homeThread: true,
+    channelId, text: followUp, subjectId: msg.id, threadId, followUp, homeThread: true,
+    starterText: starter ? extractDiscordText(toLike(starter)) : undefined,
   })
 }
 
@@ -359,10 +386,13 @@ client.on('messageCreate', async (msg) => {
     isSelf: msg.author.id === client.user?.id,
     isSystem: msg.system,
     authorIsBot: msg.author.bot,
+    referencedMessageId: replyReference(msg),
+    referencedAuthorIsSelf: true, // The home-reply handler fetches the target and verifies ownership.
   }, BOT_NAME)
   if (route.kind === 'channel') await handleMessage(msg, 'gateway')
   else if (route.kind === 'thread') await handleThreadReply(msg, route.trigger)
   else if (route.kind === 'home') await handleHomeThreadReply(msg)
+  else if (route.kind === 'home-reply') await handleHomeThreadReply(msg, route.targetId)
 })
 
 function readJsonBody(req: http.IncomingMessage): Promise<string> {
@@ -371,39 +401,6 @@ function readJsonBody(req: http.IncomingMessage): Promise<string> {
     req.on('data', (chunk: Buffer) => { body += chunk.toString() })
     req.on('end', () => resolve(body))
   })
-}
-
-// Post the completion notice where the session was announced. The server
-// already posts one itself when it has a token for this bot (`replied: true`
-// in the payload); this path covers the case where it does not.
-async function onSessionCallback(body: string) {
-  const data = JSON.parse(body) as {
-    sessionId: string; messageId: string; reason: string; summary: string; projectPath?: string
-    failed?: boolean; failureReason?: string; replied?: boolean; nonce?: string
-  }
-  const pendingKey = `${data.sessionId}:${data.messageId}`
-  const pending = pendingSessions.get(pendingKey)
-  if (!pending) return
-  pendingSessions.delete(pendingKey)
-  if (data.replied) return
-
-  const content = formatSessionResult(data, BASE_URL)
-  const message = { content, ...(data.nonce ? { nonce: data.nonce, enforceNonce: true } : {}) }
-  const target = await client.channels.fetch(pending.threadId ?? pending.channelId).catch(() => null)
-  if (!target || !('send' in target)) return
-  if (pending.threadId) {
-    await (target as TextChannel).send(message)
-    console.log(`[Bot] Posted session result in thread ${pending.threadId}`)
-    return
-  }
-  try {
-    const originalMessage = await (target as TextChannel).messages.fetch(pending.messageId)
-    await originalMessage.reply(message)
-    console.log(`[Bot] Replied to message ${pending.messageId} with session result`)
-  } catch {
-    await (target as TextChannel).send(message)
-    console.log(`[Bot] Posted session result in channel ${pending.channelId}`)
-  }
 }
 
 // Run an existing message through the same path as a live one. Used to
@@ -426,7 +423,7 @@ const callbackServer = http.createServer(async (req, res) => {
   const body = await readJsonBody(req)
   try {
     if (req.url === '/callback') {
-      await onSessionCallback(body)
+      await completeSession(client, pendingSessions, registeringReplies, body, BASE_URL)
       res.writeHead(200)
       res.end('ok')
       return

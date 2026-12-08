@@ -182,6 +182,17 @@ describe('routeMessage', () => {
     const r = routeMessage(triggers, { ...base, ...over }, botName)
     return 'trigger' in r ? `${r.kind}:${r.trigger.name}` : r.kind
   }
+  it('routes a channel Reply to this bot’s post to the post ID', () => {
+    const reply = { ...base, channelId: 'C8', referencedMessageId: 'head', referencedAuthorIsSelf: true }
+    expect(routeMessage(triggers, reply)).toEqual({ kind: 'home-reply', targetId: 'head' })
+  })
+  it('ignores a human reference and a forward while preserving configured trigger routing', () => {
+    const reply = { ...base, channelId: 'C8', referencedMessageId: 'head', referencedAuthorIsSelf: true }
+    expect(routeMessage(triggers, reply)).toEqual({ kind: 'home-reply', targetId: 'head' })
+    expect(routeMessage(triggers, { ...reply, referencedAuthorIsSelf: false })).toEqual({ kind: 'ignore' })
+    expect(routeMessage(triggers, { ...reply, referencedMessageId: null })).toEqual({ kind: 'ignore' })
+    expect(routeMessage(triggers, { ...reply, channelId: 'C1' })).toEqual({ kind: 'channel', trigger: triggers[0] })
+  })
   it('sends a channel message to its trigger, as before', () => {
     expect(route({})).toBe('channel:fan')
     expect(route({ channelId: 'C2' })).toBe('channel:plain')

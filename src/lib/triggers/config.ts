@@ -1,3 +1,4 @@
+import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk'
 import fs from 'fs'
 import path from 'path'
 
@@ -155,10 +156,21 @@ export interface CronTrigger {
 
 export type ChainLink = string | { trigger: string; weekdays?: number[] }
 
+export interface ContinuationProfile {
+  prompt: string
+  projectPath: string
+  model?: string
+  maxDurationMs?: number
+  permissionMode?: PermissionMode
+}
+
+const CONTINUATION_PERMISSION_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto']
+
 interface TriggersConfig {
   channels: Record<string, ChannelTrigger>
   slack?: Record<string, SlackTrigger>
   cron?: Record<string, CronTrigger>
+  continuations?: Record<string, ContinuationProfile>
 }
 
 const HOME = process.env.HOME || '/tmp'
@@ -245,6 +257,16 @@ function resolveProjectPath(projectPath: string): string {
     .replace(/^\$HOME\b/, HOME)
     .replace(/^~\//, HOME + '/')
     .replace(/^~$/, HOME)
+}
+
+export function getContinuationProfile(name: string): ContinuationProfile | null {
+  const profiles = loadTriggersConfig().continuations
+  if (!profiles || !Object.hasOwn(profiles, name)) return null
+  const profile = profiles[name]
+  if (!profile || typeof profile.prompt !== 'string' || !profile.prompt.trim() ||
+      typeof profile.projectPath !== 'string' || !profile.projectPath.trim()) return null
+  if (profile.permissionMode !== undefined && !CONTINUATION_PERMISSION_MODES.includes(profile.permissionMode)) return null
+  return { ...profile, projectPath: resolveProjectPath(profile.projectPath) }
 }
 
 export function getChannelTrigger(channelId: string): ChannelTrigger | null {
@@ -344,8 +366,7 @@ export function loadPromptTemplate(
   if (fullPath !== shared && fs.existsSync(shared)) {
     prompt = `${prompt.trimEnd()}\n\n${fs.readFileSync(shared, 'utf-8')}`
   }
-  for (const [key, value] of Object.entries(variables)) {
-    prompt = prompt.replaceAll(`{{${key}}}`, value)
-  }
-  return prompt
+  return prompt.replace(/\{\{([^{}]+)\}\}/g, (token, key: string) =>
+    Object.hasOwn(variables, key) ? variables[key] : token,
+  )
 }

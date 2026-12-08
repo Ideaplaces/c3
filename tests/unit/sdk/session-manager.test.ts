@@ -95,6 +95,25 @@ describe('SessionManager', () => {
   })
 
   describe('startSession', () => {
+    it('resumes a pre-forked transcript in its own directory using the fork ID', async () => {
+      const sessionId = '557d145b-3f75-4f2c-ab55-aeace82134d6'
+      await manager.startSession({ sessionId, resume: true, projectPath: '/fork', prompt: 'Reply', permissionMode: 'bypassPermissions' })
+      expect(queryCallArgs).toEqual([[expect.objectContaining({
+        options: expect.objectContaining({ resume: sessionId, cwd: '/fork' }),
+      })]])
+      expect(queryCallArgs[0]).not.toEqual([expect.objectContaining({ options: expect.objectContaining({ sessionId }) })])
+    })
+
+    it('uses the requested SDK permission mode when starting and resuming', async () => {
+      const sessionId = '557d145b-3f75-4f2c-ab55-aeace82134d6'
+      await manager.startSession({ sessionId, projectPath: '/worktree', prompt: 'Plan', permissionMode: 'plan' })
+      manager.stopSession(sessionId)
+      await manager.resumeSession(sessionId, 'Continue the plan', { permissionMode: 'plan' })
+      const calls = queryCallArgs as [{ options: { permissionMode: string; allowDangerouslySkipPermissions?: boolean } }][]
+      expect(calls.map(([{ options }]) => [options.permissionMode, options.allowDangerouslySkipPermissions]))
+        .toEqual([['plan', undefined], ['plan', undefined]])
+    })
+
     it('records who started the session, so the page can list only its own', async () => {
       await manager.startSession({ projectPath: '/p', prompt: 'hi', permissionMode: 'bypassPermissions', label: 'web' })
       await manager.startSession({ projectPath: '/p', prompt: 'hi', permissionMode: 'bypassPermissions', label: 'cron:digby' })

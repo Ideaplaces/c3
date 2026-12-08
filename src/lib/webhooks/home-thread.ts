@@ -1,86 +1,124 @@
 import { sessionManager } from '@/lib/sdk/session-manager'
-import { getCronTrigger, getSlackTriggerByName } from '@/lib/triggers/config'
+import { getContinuationProfile, getCronTrigger, getSlackTriggerByName } from '@/lib/triggers/config'
 import { runningCronSession } from '@/lib/triggers/fire'
+import { defaultContinuation, needsContinuation, startContinuation } from './continuation'
 import { nonceFor, postDiscordMessage } from './discord-mirror'
-import { isHomeThreadLabel, linkThread, recordHomeThreadReply, sessionForThread, type ThreadLink } from './discord-threads'
+import { isHomeThreadLabel, isThreadLinkExpired, recordHomeThreadReply, registerHomeThread, sessionForThread, type ReportThreadLabel, type ThreadLink } from './discord-threads'
 import { resumeOnly, withThreadLock } from './thread-session'
 
-export function linkHomeThread(messageId: string, sessionId: string, label: `cron:${string}` | `slack:${string}`): 'linked' | 'already' | 'conflict' {
-  const existing = sessionForThread(messageId)
-  if (existing && isHomeThreadLabel(existing.trigger)) {
-    if (existing.sessionId === sessionId) return 'already'
-    console.warn(`[Discord Home Thread] Refused to relink ${messageId} from ${existing.sessionId} to ${sessionId}`)
-    return 'conflict'
+export function linkHomeThread(messageId: string, sessionId: string, label: ReportThreadLabel) {
+  return registerHomeThread(messageId, { sessionId, trigger: label })
+}
+
+function busy(link?: ThreadLink | null) {
+  return Response.json({ status: 'busy', sessionId: link?.sessionId, trigger: link?.trigger }, { status: 409 })
+}
+
+async function postUnavailable(threadId: string, messageId: string, link: ThreadLink, token?: string) {
+  const baseUrl = (process.env.C3_BASE_URL || 'http://localhost:8347').replace(/\/$/, '')
+  const note = link.trigger.startsWith('continue:') || link.pendingStart
+    ? 'This post can no longer be resumed from Discord. Its continuation profile is unavailable.'
+    : `This report's session can no longer be resumed from Discord. View the original session: ${baseUrl}/sessions/${link.sessionId}`
+  const posted = token && await postDiscordMessage(token, threadId, note, undefined, undefined,
+    nonceFor(`${threadId}:${messageId}:unavailable`))
+  if (!posted) {
+    console.error(`[Discord Home Thread] Could not post the unavailable-session note in ${threadId}`)
+    return Response.json({ error: 'Could not post the session link in Discord' }, { status: 502 })
   }
-  linkThread(messageId, sessionId, label)
-  console.log(`[Discord Home Thread] Linked ${messageId} to ${sessionId} (${label})`)
-  return 'linked'
+  confirmReply(threadId, link, messageId)
+  return Response.json({ status: 'unavailable' })
+}
+
+function confirmReply(threadId: string, link: ThreadLink, messageId: string, previous?: ThreadLink) {
+  try {
+    recordHomeThreadReply(threadId, link, messageId, 'resumed', previous)
+  } catch (err) {
+    console.error(`[Discord Home Thread] Could not confirm the receipt for ${messageId}:`, err)
+  }
 }
 
 export async function handleHomeReply(options: {
   threadId: string
-  link: ThreadLink
-  messageId: string
-  reply: string
+  channelId: string
+  messageId?: string
+  reply?: string | null
   author: string
+  starterText?: string
   token?: string
   onEnded: (sessionId: string, reason: string, projectPath: string) => void
-}): Promise<Response> {
-  const { threadId, link, messageId, reply, author, token, onEnded } = options
-  const { sessionId, trigger: label } = link
-  const busy = () => Response.json({ status: 'busy', sessionId, trigger: label }, { status: 409 })
+}): Promise<Response | null> {
+  const { threadId, messageId, reply, starterText, token } = options
 
   return await withThreadLock(threadId, async () => {
-    const receipt = link.discordReplies?.[messageId]
-    if (receipt === 'resumed') return Response.json({ status: 'already' })
-    if (receipt === 'pending') {
-      if (sessionManager.isSessionActive(sessionId)) return busy()
-      return Response.json({ error: 'Previous reply delivery is unknown' }, { status: 503 })
+    const existing = sessionForThread(threadId)
+    const link = existing ?? (starterText === undefined ? null : defaultContinuation(threadId, starterText))
+    if (!link || !isHomeThreadLabel(link.trigger)) return null
+    if (!reply?.trim()) return Response.json({ status: 'ignored' })
+    if (typeof messageId !== 'string' || !messageId.trim()) {
+      return Response.json({ error: 'Missing messageId for a linked reply' }, { status: 400 })
     }
 
-    const name = label.slice(label.indexOf(':') + 1)
-    const isCron = label.startsWith('cron:')
-    const trigger = isCron ? getCronTrigger(name) : getSlackTriggerByName(name)
-    let status: Awaited<ReturnType<typeof resumeOnly>>
+    const { sessionId, trigger: label } = link
+    const firstReply = needsContinuation(link)
+    const receipt = link.discordReplies?.[messageId]
+    if (receipt === 'resumed') return Response.json({ status: 'already' })
+    if (!firstReply && receipt === 'pending') {
+      if (sessionManager.isSessionActive(sessionId)) return busy(link)
+      return Response.json({ error: 'Previous reply delivery is unknown' }, { status: 503 })
+    }
+    if (isThreadLinkExpired(link)) return await postUnavailable(threadId, messageId, link, token)
+
     let recorded = false
+    let staged: ThreadLink | undefined
+    const recordPending = () => {
+      recordHomeThreadReply(threadId, link, messageId, 'pending')
+      recorded = true
+    }
     try {
-      status = await resumeOnly({
-        link, author, reply, model: trigger?.model, maxDurationMs: trigger?.maxDurationMs, onEnded,
-        isTriggerBusy: () => isCron && Boolean(runningCronSession(label)),
-        beforeResume: () => {
-          recordHomeThreadReply(threadId, link, messageId, 'pending')
-          recorded = true
-        },
+      if (firstReply) {
+        if (!existing) recordHomeThreadReply(threadId, link, messageId)
+        const started = await startContinuation(link, { ...options, reply }, next => {
+          const pendingStart = next.profile
+            ? { messageId, useHeadAsContext: link.trigger.startsWith('local:') || link.pendingStart?.useHeadAsContext }
+            : undefined
+          const pending = { ...next, pendingStart }
+          recordHomeThreadReply(threadId, pending, messageId, 'pending', link)
+          staged = pending
+        })
+        if (!started) return await postUnavailable(threadId, messageId, link, token)
+        confirmReply(threadId, started, messageId)
+        console.log(`[Discord Home Thread] Started ${started.sessionId} in ${threadId} (${started.trigger})`)
+        return Response.json({ status: 'started', sessionId: started.sessionId, trigger: started.trigger })
+      }
+
+      const name = label.slice(label.indexOf(':') + 1)
+      const isCron = label.startsWith('cron:')
+      const profile = link.profile ? getContinuationProfile(link.profile) : null
+      const trigger = isCron ? getCronTrigger(name) : label.startsWith('slack:') ? getSlackTriggerByName(name) : profile
+      const status = await resumeOnly({
+        ...options, link, reply, model: trigger?.model, maxDurationMs: trigger?.maxDurationMs,
+        permissionMode: label.startsWith('reply:') ? profile?.permissionMode ?? 'default' : undefined,
+        isTriggerBusy: () => isCron && Boolean(runningCronSession(label)), beforeResume: recordPending,
       })
+      if (status === 'busy') return busy(link)
+      if (status === 'unavailable') return await postUnavailable(threadId, messageId, link, token)
+
+      confirmReply(threadId, link, messageId)
+      console.log(`[Discord Home Thread] Resumed ${sessionId} in ${threadId} (${label})`)
+      return Response.json({ status, sessionId, trigger: label })
     } catch (err) {
-      console.error(`[Discord Home Thread] Could not resume ${sessionId} in ${threadId}:`, err)
-      if (recorded && !sessionManager.isSessionActive(sessionId)) {
+      console.error(`[Discord Home Thread] Could not answer ${messageId} in ${threadId}:`, err)
+      const attempted = staged ?? (recorded ? link : undefined)
+      if (attempted && !sessionManager.isSessionActive(attempted.sessionId)) {
         try {
-          recordHomeThreadReply(threadId, link, messageId)
+          // A local fork already has a transcript, so keep it if the first turn could not launch.
+          if (staged?.profile) recordHomeThreadReply(threadId, link, messageId, undefined, staged)
+          else recordHomeThreadReply(threadId, attempted, messageId)
         } catch (writeError) {
           console.error(`[Discord Home Thread] Could not clear the receipt for ${messageId}:`, writeError)
         }
       }
       return Response.json({ error: 'Could not resume the report session' }, { status: 502 })
     }
-    if (status === 'busy') return busy()
-    if (status === 'unavailable') {
-      const baseUrl = (process.env.C3_BASE_URL || 'http://localhost:8347').replace(/\/$/, '')
-      const note = `This report's session can no longer be resumed from Discord. View the original session: ${baseUrl}/sessions/${sessionId}`
-      const posted = token && await postDiscordMessage(token, threadId, note, undefined, undefined,
-        nonceFor(`${threadId}:${messageId}:unavailable`))
-      if (!posted) {
-        console.error(`[Discord Home Thread] Could not post the unavailable-session note in ${threadId}`)
-        return Response.json({ error: 'Could not post the session link in Discord' }, { status: 502 })
-      }
-      return Response.json({ status })
-    }
-    try {
-      recordHomeThreadReply(threadId, link, messageId, 'resumed')
-    } catch (err) {
-      console.error(`[Discord Home Thread] Could not confirm the receipt for ${messageId}:`, err)
-    }
-    console.log(`[Discord Home Thread] Resumed ${sessionId} in ${threadId} (${label})`)
-    return Response.json({ status, sessionId, trigger: label })
-  }, busy)
+  }, () => busy(sessionForThread(threadId)))
 }

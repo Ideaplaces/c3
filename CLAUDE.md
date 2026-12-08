@@ -129,26 +129,55 @@ together. The agent's prompt must then treat its final message as the
 deliverable and never post anywhere itself. See
 `src/lib/webhooks/discord-mirror.ts`.
 
-### Replies to Discord reports in their home channels
+### Answerable Discord posts
 
-The shared Discord poster registers surfaced reports with `POST /api/webhooks/inbox`.
-C3 uses the report's Discord message ID as the thread ID and links it to the
-original session only while it is running with a `cron:<name>` or `slack:<name>`
-label. Other session claims get `200 not-a-trigger-run`. Repeating an eligible
-registration for the same message and session is a no-op. An eligible registration
-for a message linked to a different report session returns 409. The Slack webhook
-links its own Discord reports directly when the Slack run finishes.
+The shared Discord poster registers a posted message with `POST /api/webhooks/inbox`
+using `sourceChannelId`, `sourceMessageId`, `text`, and an optional `origin`.
 
-A parent channel with `thread: true` keeps its existing conversation routing
-and session in the thread. In other channels, C3 uses the report link to resume
-the original session with just the new reply. C3 deduplicates delivery by the
-reply's Discord message ID. The default bot checks for report links on otherwise
-unrouted replies. C3 ignores unlinked and textless replies on that path. A busy
-session asks the person to try again. If the transcript is gone or the link is
-older than 30 days, C3 posts the original session URL. C3 stops using report
-links after 60 days and prunes them on write. Quiet webhook reports with no ask
-for Chip are archived after delivery. Failed runs and reports that ask Chip stay open.
-An unreadable or malformed thread-link file fails the operation and is kept for recovery.
+- Omit `origin` or use `{"kind":"c3"}` to register an active C3 cron or Slack
+  session via the top-level `sessionId`. Ineligible claims return
+  `200 not-a-trigger-run`. The Slack webhook also links reports it posts directly.
+- Use `{"kind":"local","sessionId":"<uuid>","cwd":"/absolute/path"}` for a
+  chipdev Claude Code transcript. The first reply forks it and starts a turn on
+  the fork. If C3 cannot fork the transcript, it uses the `default` profile with
+  the post text as context.
+- Use `{"kind":"continue","profile":"<name>","context":"<text>"}` to supply
+  context from a script or another machine. Context can be empty and has an
+  8,000-character limit. Unknown profiles return 400.
+
+Keep the same source message ID and origin on retries. Repeating an eligible
+registration is a no-op. A different eligible origin for the same message
+returns 409 and preserves the first link. If a reply reaches C3 before an
+explicit registration, the default continuation can claim the thread first.
+
+In a channel without a configured trigger, a human Discord Reply to a post by
+the default bot opens or reuses the thread whose ID is the post's message ID.
+Replies inside that thread use the same conversation. An unregistered post
+by the bot starts the `default` continuation profile on its first reply.
+Configured thread triggers keep their own routing. Replies without text,
+embeds, or attachments are ignored.
+
+Define profiles in the optional `continuations` map in `triggers.json`. Each
+profile has a `prompt` file in the prompts directory, a `projectPath`, and
+optional `model`, `maxDurationMs`, and `permissionMode`. The initial prompt
+can use `{{head}}`, `{{context}}`, `{{reply}}`, `{{author}}`, `{{threadId}}`,
+and `{{channelId}}`. Create the prompt file and set a project path before
+using the example profile. C3 posts an unavailable notice if either the
+selected profile or its prompt is missing. Local forks and profiles without
+a permission setting use the SDK's `default` mode. Later replies resume the
+linked session with just the new message.
+
+C3 deduplicates delivery by the reply's Discord message ID. A busy session asks
+the person to try again. If a linked session's transcript is gone or its link
+is older than 30 days, C3 posts the original session URL when available. C3
+stops using home links after 60 days and prunes them on write. A malformed
+or unreadable thread-link file is preserved for recovery and the operation fails.
+
+The agent can wrap text intended for copying in `<draft>…</draft>`. C3 posts
+each trimmed draft of at most 2,000 characters as its own thread message.
+Longer drafts stay in the answer and can be read in full in the session.
+Quiet webhook reports without an ask for Chip are archived after delivery.
+Failed runs and reports that ask Chip stay open.
 
 ### A second Discord bot identity for a server the default bot is not in
 

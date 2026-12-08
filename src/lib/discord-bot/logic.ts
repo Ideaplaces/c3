@@ -220,22 +220,33 @@ export interface IncomingLike {
   isSelf: boolean
   isSystem: boolean
   authorIsBot: boolean
+  referencedMessageId?: string | null
+  referencedAuthorIsSelf?: boolean
 }
 
-export type Route<T> = { kind: 'channel'; trigger: T } | { kind: 'thread'; trigger: T } | { kind: 'home' } | { kind: 'ignore' }
+export type Route<T> = { kind: 'channel'; trigger: T } | { kind: 'thread'; trigger: T } |
+  { kind: 'home' } | { kind: 'home-reply'; targetId: string } | { kind: 'ignore' }
 
 /**
  * Where one gateway message goes. A message in a trigger's channel (or in a thread
  * that is itself a trigger) takes the normal path. A person replying inside a
  * thread under a `thread: true` trigger is talking to the same agent, so it starts
  * a follow-up there. When no configured route owns the thread, the default bot
- * checks whether C3 linked it to a report. Only human replies take either thread path.
+ * checks whether C3 linked it to a report. Channel replies to the default bot's
+ * own posts also go to their report thread. Only human replies take these paths.
  */
 export function routeMessage<T extends BotChannelTrigger>(triggers: T[], msg: IncomingLike, botName = DEFAULT_BOT_NAME): Route<T> {
   if (msg.isSelf || msg.isSystem) return { kind: 'ignore' }
   const own = triggers.find(t => t.channelId === msg.channelId)
   if (own) return (own.bot ?? DEFAULT_BOT_NAME) === botName ? { kind: 'channel', trigger: own } : { kind: 'ignore' }
-  if (!msg.isThread || msg.authorIsBot || !msg.parentId) return { kind: 'ignore' }
+  if (msg.authorIsBot) return { kind: 'ignore' }
+  if (!msg.isThread) {
+    if (botName === DEFAULT_BOT_NAME && msg.referencedMessageId && msg.referencedAuthorIsSelf) {
+      return { kind: 'home-reply', targetId: msg.referencedMessageId }
+    }
+    return { kind: 'ignore' }
+  }
+  if (!msg.parentId) return { kind: 'ignore' }
   const parent = triggers.find(t => t.channelId === msg.parentId)
   if (parent?.thread && !parent.mention && !parent.webhookId) {
     return (parent.bot ?? DEFAULT_BOT_NAME) === botName ? { kind: 'thread', trigger: parent } : { kind: 'ignore' }

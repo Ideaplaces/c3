@@ -550,6 +550,7 @@ describe('followUpPrompt', () => {
       '',
       'Answer this message. Your final message is posted in the thread for them: the answer first,',
       'short. Do not post to Discord yourself, and do not start new work they did not ask for.',
+      'When your answer includes a message for them to send, put exactly that text between <draft> and </draft>; it is posted as its own message they can copy.',
     ].join('\n'))
   })
 })

@@ -38,27 +38,31 @@ export async function resumeOnly(options: {
   reply: string
   model?: string
   maxDurationMs?: number
+  permissionMode?: string
   isTriggerBusy: () => boolean
   beforeResume: () => void
   onEnded: (sessionId: string, reason: string, projectPath: string) => void
 }): Promise<'resumed' | 'busy' | 'unavailable'> {
-  const { link, author, reply, model, maxDurationMs, isTriggerBusy, beforeResume, onEnded } = options
+  const { link, author, reply, model, maxDurationMs, permissionMode, isTriggerBusy, beforeResume, onEnded } = options
   if (isThreadLinkExpired(link)) return 'unavailable'
   const { sessionId, trigger: label } = link
   if (sessionManager.isSessionActive(sessionId)) return 'busy'
   const session = getSession(sessionId)
-  if (!session || !getSessionJSONLPath(sessionId)) return 'unavailable'
+  if ((!session && !link.projectPath) || !getSessionJSONLPath(sessionId)) return 'unavailable'
   if (isTriggerBusy()) return 'busy'
 
   beforeResume()
   const onSessionEnded: SessionEndListener = (sid, reason) => {
     if (sid !== sessionId) return
     sessionManager.removeListener('session_ended', onSessionEnded)
-    onEnded(sid, reason, session.projectPath)
+    return onEnded(sid, reason, link.projectPath ?? session?.projectPath ?? '')
   }
   sessionManager.on('session_ended', onSessionEnded)
   try {
-    await sessionManager.resumeSession(sessionId, followUpPrompt(author, reply), { label, model, maxDurationMs })
+    await sessionManager.resumeSession(sessionId, followUpPrompt(author, reply), {
+      label, model, maxDurationMs, ...(permissionMode ? { permissionMode } : {}),
+      ...(link.projectPath ? { projectPath: link.projectPath } : {}),
+    })
     return 'resumed'
   } catch (err) {
     sessionManager.removeListener('session_ended', onSessionEnded)
