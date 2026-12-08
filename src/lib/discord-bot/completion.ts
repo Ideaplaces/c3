@@ -1,11 +1,12 @@
 import type { Client, TextChannel, ThreadChannel } from 'discord.js'
-import type { DiscordDraft } from './drafts.js'
-import { formatSessionResult, type SessionResultLike } from './logic.js'
+import type { DiscordDraft } from './drafts'
+import { formatSessionResult, type SessionResultLike } from './logic'
 
 export interface PendingSession {
   channelId: string
   messageId: string
   threadId?: string
+  directMessage?: boolean
   startedAt: number
   completing?: boolean
   answerPosted?: boolean
@@ -43,26 +44,29 @@ async function postCompletion(client: Client, pending: PendingSession, data: Com
   const content = formatSessionResult(data, baseUrl)
   const message = { content, ...(data.nonce ? { nonce: data.nonce, enforceNonce: true } : {}) }
 
-  if (pending.threadId) {
-    const thread = target as ThreadChannel
+  if (pending.threadId || pending.directMessage) {
+    const reply = pending.directMessage ? { messageReference: pending.messageId, failIfNotExists: false } : undefined
     if (!data.replied && !pending.answerPosted) {
-      await thread.send(message)
+      await target.send({ ...message, ...(reply ? { reply, allowedMentions: { parse: [], repliedUser: false } } : {}) })
       pending.answerPosted = true
     }
     const drafts = data.drafts ?? []
     for (let index = pending.draftsPosted ?? 0; index < drafts.length; index++) {
       const { content, nonce } = drafts[index]
-      await thread.send({ content, nonce, enforceNonce: Boolean(nonce), allowedMentions: { parse: [] } })
+      await target.send({
+        content, nonce, enforceNonce: Boolean(nonce), ...(reply ? { reply } : {}),
+        allowedMentions: { parse: [], repliedUser: false },
+      })
       pending.draftsPosted = index + 1
     }
-    if (data.archiveAfterReply) {
+    if (pending.threadId && data.archiveAfterReply) {
       try {
-        await thread.setArchived(true)
+        await (target as ThreadChannel).setArchived(true)
       } catch (err) {
-        console.warn(`[Bot] Could not archive completed thread ${thread.id}:`, err)
+        console.warn(`[Bot] Could not archive completed thread ${pending.threadId}:`, err)
       }
     }
-    console.log(`[Bot] Posted session result in thread ${pending.threadId}`)
+    console.log(`[Bot] Posted session result in ${pending.threadId ?? pending.channelId}`)
     return
   }
   try {

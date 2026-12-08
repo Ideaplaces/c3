@@ -165,6 +165,23 @@ describe('formatSessionResult', () => {
     expect(text).toContain('**Reason:** context overflow')
     expect(text).not.toContain('ignored')
   })
+
+  it('fits the notices, answer and resume links within Discord’s message limit', () => {
+    const sessionId = '213d2c04-43fe-4f01-92c9-12c7f5960030'
+    const projectPath = '/' + 'x'.repeat(220)
+    const notices = [
+      'Could not fork the session that posted this; answering from a fresh session.',
+      "A draft exceeded Discord's 2,000-character limit. Read it in full in the session.",
+    ]
+    const text = formatSessionResult({
+      sessionId, projectPath, notices, summary: 'The answer. ' + 'x'.repeat(1488),
+    }, 'https://c3.test')
+    expect(text.length).toBeLessThanOrEqual(2000)
+    expect(text).toContain(notices.join('\n'))
+    expect(text).toContain('The answer.')
+    expect(text).toContain(`https://c3.test/sessions/${sessionId}`)
+    expect(text).toContain(`cd ${projectPath} && claude --resume ${sessionId}`)
+  })
 })
 
 describe('routeMessage', () => {
@@ -177,21 +194,54 @@ describe('routeMessage', () => {
     { name: 'named', channelId: 'CN', thread: true, bot: 'spotter' },
     { name: 'named-on-a-thread', channelId: 'TN', bot: 'spotter' },
   ]
-  const base = { channelId: 'C1', parentId: null as string | null, isThread: false, isSelf: false, isSystem: false, authorIsBot: false }
+  const owners = new Set(['owner'])
+  const base = { channelId: 'C1', parentId: null as string | null, isThread: false, isSelf: false, isSystem: false, authorIsBot: false, authorId: 'owner' }
   const route = (over: Partial<typeof base>, botName?: string) => {
-    const r = routeMessage(triggers, { ...base, ...over }, botName)
+    const r = routeMessage(triggers, { ...base, ...over }, botName, owners)
     return 'trigger' in r ? `${r.kind}:${r.trigger.name}` : r.kind
   }
   it('routes a channel Reply to this bot’s post to the post ID', () => {
     const reply = { ...base, channelId: 'C8', referencedMessageId: 'head', referencedAuthorIsSelf: true }
-    expect(routeMessage(triggers, reply)).toEqual({ kind: 'home-reply', targetId: 'head' })
+    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'home-reply', targetId: 'head' })
+  })
+  it('requires a configured owner for both home routes while keeping configured triggers available', () => {
+    const reply = { ...base, channelId: 'C8', authorId: 'owner', referencedMessageId: 'head', referencedAuthorIsSelf: true }
+    const thread = { ...reply, channelId: 'T1', parentId: 'C8', isThread: true }
+    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'home-reply', targetId: 'head' })
+    expect(routeMessage(triggers, thread, 'default', owners)).toEqual({ kind: 'home' })
+    for (const message of [reply, thread]) {
+      expect(routeMessage(triggers, message, 'default', new Set())).toEqual({ kind: 'ignore' })
+      expect(routeMessage(triggers, { ...message, authorId: 'guest' }, 'default', owners)).toEqual({ kind: 'ignore' })
+    }
+    expect(routeMessage(triggers, { ...reply, channelId: 'C1', authorId: 'guest' }, 'default', owners))
+      .toEqual({ kind: 'channel', trigger: triggers[0] })
+    expect(routeMessage(triggers, { ...thread, parentId: 'C1', authorId: 'guest' }, 'default', owners))
+      .toEqual({ kind: 'thread', trigger: triggers[0] })
+  })
+  it('routes an owner Reply to the bot post in a thread trigger and preserves mention and webhook triggers', () => {
+    const reply = { ...base, authorId: 'owner', referencedMessageId: 'head', referencedAuthorIsSelf: true }
+    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'home-reply', targetId: 'head' })
+    expect(routeMessage(triggers, { ...reply, referencedAuthorIsSelf: false }, 'default', owners))
+      .toEqual({ kind: 'channel', trigger: triggers[0] })
+    for (const trigger of triggers.slice(1, 4)) {
+      expect(routeMessage(triggers, { ...reply, channelId: trigger.channelId }, 'default', owners))
+        .toEqual({ kind: 'channel', trigger })
+    }
+  })
+  it('routes only owner DMs to a verified target or to the latest conversation lookup', () => {
+    const dm = { ...base, channelId: 'DM', isDirectMessage: true, authorId: 'owner' }
+    const reply = { ...dm, referencedMessageId: 'head', referencedAuthorIsSelf: true }
+    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'home-dm', targetId: 'head' })
+    expect(routeMessage(triggers, dm, 'default', owners)).toEqual({ kind: 'home-dm' })
+    expect(routeMessage(triggers, { ...reply, referencedAuthorIsSelf: false }, 'default', owners)).toEqual({ kind: 'ignore' })
+    expect(routeMessage(triggers, { ...reply, authorId: 'guest' }, 'default', owners)).toEqual({ kind: 'ignore' })
+    expect(routeMessage(triggers, dm, 'default', new Set())).toEqual({ kind: 'ignore' })
   })
   it('ignores a human reference and a forward while preserving configured trigger routing', () => {
     const reply = { ...base, channelId: 'C8', referencedMessageId: 'head', referencedAuthorIsSelf: true }
-    expect(routeMessage(triggers, reply)).toEqual({ kind: 'home-reply', targetId: 'head' })
-    expect(routeMessage(triggers, { ...reply, referencedAuthorIsSelf: false })).toEqual({ kind: 'ignore' })
-    expect(routeMessage(triggers, { ...reply, referencedMessageId: null })).toEqual({ kind: 'ignore' })
-    expect(routeMessage(triggers, { ...reply, channelId: 'C1' })).toEqual({ kind: 'channel', trigger: triggers[0] })
+    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'home-reply', targetId: 'head' })
+    expect(routeMessage(triggers, { ...reply, referencedAuthorIsSelf: false }, 'default', owners)).toEqual({ kind: 'ignore' })
+    expect(routeMessage(triggers, { ...reply, referencedMessageId: null }, 'default', owners)).toEqual({ kind: 'ignore' })
   })
   it('sends a channel message to its trigger, as before', () => {
     expect(route({})).toBe('channel:fan')

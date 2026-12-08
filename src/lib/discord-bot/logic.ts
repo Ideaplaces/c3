@@ -2,6 +2,7 @@
  * Pure logic for the Discord gateway bot (discord-bot.ts), kept out of the
  * process script so it can be unit tested without discord.js or a socket.
  */
+import { DISCORD_CONTENT_LIMIT } from '../webhooks/discord-mirror'
 
 export interface DiscordEmbedField {
   name: string
@@ -182,41 +183,34 @@ export interface SessionResultLike {
   projectPath?: string
   failed?: boolean
   failureReason?: string
+  notices?: string[]
 }
 
 /** The completion message the bot posts when the server did not post one itself. */
 export function formatSessionResult(result: SessionResultLike, baseUrl: string): string {
   const short = result.sessionId.slice(0, 8)
+  const header = result.failed ? `:warning: **Agent session failed** (\`${short}\`)` : `**Session completed** (\`${short}\`)`
+  const notices = result.notices?.length ? `${result.notices.join('\n')}\n\n` : ''
+  const prefix = `${header}\n\n${notices}${result.failed ? '**Reason:** ' : ''}`
+  const sessionLink = `\n\n${result.failed ? 'Take over' : 'View full session'}: ${baseUrl}/sessions/${result.sessionId}`
   const resume = result.projectPath
-    ? ['Resume in terminal:', '```', `cd ${result.projectPath} && claude --resume ${result.sessionId} --dangerously-skip-permissions`, '```']
-    : []
-  if (result.failed) {
-    const reason = result.failureReason || 'unknown'
-    return [
-      `:warning: **Agent session failed** (\`${short}\`)`,
-      '',
-      `**Reason:** ${reason.length > 1500 ? reason.slice(0, 1500) + '...' : reason}`,
-      '',
-      `Take over: ${baseUrl}/sessions/${result.sessionId}`,
-      ...resume,
-    ].join('\n')
-  }
-  const summary = result.summary.length > 1800 ? result.summary.slice(0, 1800) + '...' : result.summary
-  return [
-    `**Session completed** (\`${short}\`)`,
-    '',
-    summary,
-    '',
-    `View full session: ${baseUrl}/sessions/${result.sessionId}`,
-    ...resume,
-  ].join('\n')
+    ? ['', 'Resume in terminal:', '```', `cd ${result.projectPath} && claude --resume ${result.sessionId} --dangerously-skip-permissions`, '```'].join('\n')
+    : ''
+  const available = DISCORD_CONTENT_LIMIT - prefix.length - sessionLink.length
+  const footer = available > resume.length + 3 ? sessionLink + resume : sessionLink
+  const limit = Math.max(0, Math.min(result.failed ? 1500 : 1800, DISCORD_CONTENT_LIMIT - prefix.length - footer.length))
+  const body = result.failed ? result.failureReason || 'unknown' : result.summary
+  const clipped = body.length > limit ? body.slice(0, Math.max(0, limit - 3)) + '...'.slice(0, limit) : body
+  return prefix + clipped + footer
 }
 
 export interface IncomingLike {
   channelId: string
+  authorId: string
   /** The parent channel when the message was posted inside a thread. */
   parentId?: string | null
   isThread: boolean
+  isDirectMessage?: boolean
   isSelf: boolean
   isSystem: boolean
   authorIsBot: boolean
@@ -225,7 +219,11 @@ export interface IncomingLike {
 }
 
 export type Route<T> = { kind: 'channel'; trigger: T } | { kind: 'thread'; trigger: T } |
-  { kind: 'home' } | { kind: 'home-reply'; targetId: string } | { kind: 'ignore' }
+  { kind: 'home' } | { kind: 'home-reply'; targetId: string } | { kind: 'home-dm'; targetId?: string } | { kind: 'ignore' }
+
+export function isHomeReplyTrigger(trigger: BotChannelTrigger): boolean {
+  return Boolean(trigger.thread && !trigger.mention && !trigger.webhookId)
+}
 
 /**
  * Where one gateway message goes. A message in a trigger's channel (or in a thread
@@ -235,23 +233,32 @@ export type Route<T> = { kind: 'channel'; trigger: T } | { kind: 'thread'; trigg
  * checks whether C3 linked it to a report. Channel replies to the default bot's
  * own posts also go to their report thread. Only human replies take these paths.
  */
-export function routeMessage<T extends BotChannelTrigger>(triggers: T[], msg: IncomingLike, botName = DEFAULT_BOT_NAME): Route<T> {
+export function routeMessage<T extends BotChannelTrigger>(
+  triggers: T[], msg: IncomingLike, botName = DEFAULT_BOT_NAME, ownerIds?: ReadonlySet<string>,
+): Route<T> {
   if (msg.isSelf || msg.isSystem) return { kind: 'ignore' }
+  const canUseHome = botName === DEFAULT_BOT_NAME && !msg.authorIsBot && ownerIds?.has(msg.authorId)
+  const targetId = msg.referencedAuthorIsSelf ? msg.referencedMessageId : undefined
+  if (msg.isDirectMessage) {
+    if (!canUseHome || (msg.referencedMessageId && !targetId)) return { kind: 'ignore' }
+    return targetId ? { kind: 'home-dm', targetId } : { kind: 'home-dm' }
+  }
   const own = triggers.find(t => t.channelId === msg.channelId)
-  if (own) return (own.bot ?? DEFAULT_BOT_NAME) === botName ? { kind: 'channel', trigger: own } : { kind: 'ignore' }
+  if (own) {
+    if ((own.bot ?? DEFAULT_BOT_NAME) !== botName) return { kind: 'ignore' }
+    if (canUseHome && !msg.isThread && targetId && isHomeReplyTrigger(own)) return { kind: 'home-reply', targetId }
+    return { kind: 'channel', trigger: own }
+  }
   if (msg.authorIsBot) return { kind: 'ignore' }
   if (!msg.isThread) {
-    if (botName === DEFAULT_BOT_NAME && msg.referencedMessageId && msg.referencedAuthorIsSelf) {
-      return { kind: 'home-reply', targetId: msg.referencedMessageId }
-    }
-    return { kind: 'ignore' }
+    return canUseHome && targetId ? { kind: 'home-reply', targetId } : { kind: 'ignore' }
   }
   if (!msg.parentId) return { kind: 'ignore' }
   const parent = triggers.find(t => t.channelId === msg.parentId)
-  if (parent?.thread && !parent.mention && !parent.webhookId) {
+  if (parent && isHomeReplyTrigger(parent)) {
     return (parent.bot ?? DEFAULT_BOT_NAME) === botName ? { kind: 'thread', trigger: parent } : { kind: 'ignore' }
   }
-  return botName === DEFAULT_BOT_NAME ? { kind: 'home' } : { kind: 'ignore' }
+  return canUseHome ? { kind: 'home' } : { kind: 'ignore' }
 }
 
 /** How long a thread waits on an unanswered session before taking the next reply anyway. */

@@ -14,12 +14,12 @@ function busy(link?: ThreadLink | null) {
   return Response.json({ status: 'busy', sessionId: link?.sessionId, trigger: link?.trigger }, { status: 409 })
 }
 
-async function postUnavailable(threadId: string, messageId: string, link: ThreadLink, token?: string) {
+async function postUnavailable(threadId: string, messageId: string, link: ThreadLink, token?: string, dmChannelId?: string) {
   const baseUrl = (process.env.C3_BASE_URL || 'http://localhost:8347').replace(/\/$/, '')
   const note = link.trigger.startsWith('continue:') || link.pendingStart
     ? 'This post can no longer be resumed from Discord. Its continuation profile is unavailable.'
     : `This report's session can no longer be resumed from Discord. View the original session: ${baseUrl}/sessions/${link.sessionId}`
-  const posted = token && await postDiscordMessage(token, threadId, note, undefined, undefined,
+  const posted = token && await postDiscordMessage(token, dmChannelId ?? threadId, note, dmChannelId ? messageId : undefined, undefined,
     nonceFor(`${threadId}:${messageId}:unavailable`))
   if (!posted) {
     console.error(`[Discord Home Thread] Could not post the unavailable-session note in ${threadId}`)
@@ -45,14 +45,18 @@ export async function handleHomeReply(options: {
   author: string
   starterText?: string
   token?: string
-  onEnded: (sessionId: string, reason: string, projectPath: string) => void
+  directMessage?: boolean
+  onEnded: (sessionId: string, reason: string, projectPath: string, notice?: string) => void
 }): Promise<Response | null> {
   const { threadId, messageId, reply, starterText, token } = options
+  const dmChannelId = options.directMessage ? options.channelId : undefined
 
   return await withThreadLock(threadId, async () => {
     const existing = sessionForThread(threadId)
-    const link = existing ?? (starterText === undefined ? null : defaultContinuation(threadId, starterText))
-    if (!link || !isHomeThreadLabel(link.trigger)) return null
+    const original = existing ?? (starterText === undefined ? null : defaultContinuation(threadId, starterText))
+    if (!original || !isHomeThreadLabel(original.trigger)) return null
+    if (dmChannelId && original.sourceChannelId && original.sourceChannelId !== dmChannelId) return null
+    const link = dmChannelId ? { ...original, sourceChannelId: dmChannelId } : original
     if (!reply?.trim()) return Response.json({ status: 'ignored' })
     if (typeof messageId !== 'string' || !messageId.trim()) {
       return Response.json({ error: 'Missing messageId for a linked reply' }, { status: 400 })
@@ -66,7 +70,12 @@ export async function handleHomeReply(options: {
       if (sessionManager.isSessionActive(sessionId)) return busy(link)
       return Response.json({ error: 'Previous reply delivery is unknown' }, { status: 503 })
     }
-    if (isThreadLinkExpired(link)) return await postUnavailable(threadId, messageId, link, token)
+    if (isThreadLinkExpired(link)) return await postUnavailable(threadId, messageId, link, token, dmChannelId)
+
+    const confirm = (accepted: ThreadLink) => {
+      const active = dmChannelId ? { ...accepted, lastDirectReplyAt: new Date().toISOString() } : accepted
+      confirmReply(threadId, active, messageId)
+    }
 
     let recorded = false
     let staged: ThreadLink | undefined
@@ -85,8 +94,8 @@ export async function handleHomeReply(options: {
           recordHomeThreadReply(threadId, pending, messageId, 'pending', link)
           staged = pending
         })
-        if (!started) return await postUnavailable(threadId, messageId, link, token)
-        confirmReply(threadId, started, messageId)
+        if (!started) return await postUnavailable(threadId, messageId, link, token, dmChannelId)
+        confirm(started)
         console.log(`[Discord Home Thread] Started ${started.sessionId} in ${threadId} (${started.trigger})`)
         return Response.json({ status: 'started', sessionId: started.sessionId, trigger: started.trigger })
       }
@@ -101,9 +110,9 @@ export async function handleHomeReply(options: {
         isTriggerBusy: () => isCron && Boolean(runningCronSession(label)), beforeResume: recordPending,
       })
       if (status === 'busy') return busy(link)
-      if (status === 'unavailable') return await postUnavailable(threadId, messageId, link, token)
+      if (status === 'unavailable') return await postUnavailable(threadId, messageId, link, token, dmChannelId)
 
-      confirmReply(threadId, link, messageId)
+      confirm(link)
       console.log(`[Discord Home Thread] Resumed ${sessionId} in ${threadId} (${label})`)
       return Response.json({ status, sessionId, trigger: label })
     } catch (err) {

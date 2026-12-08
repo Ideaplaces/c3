@@ -21,7 +21,9 @@ vi.mock('discord.js', () => ({
     on(event: string, handler: (message: unknown) => Promise<void>) { gatewayListeners.set(event, handler) }
     login() {}
   },
-  GatewayIntentBits: { Guilds: 1, GuildMessages: 2, MessageContent: 4 },
+  GatewayIntentBits: { Guilds: 1, GuildMessages: 2, MessageContent: 4, DirectMessages: 8 },
+  ChannelType: { DM: 1 },
+  Partials: { Channel: 1, Message: 2 },
   MessageReferenceType: { Default: 0, Forward: 1 },
   ThreadAutoArchiveDuration: { ThreeDays: 4320 },
 }))
@@ -74,6 +76,7 @@ describe('Discord home report and reply flow', () => {
     vi.stubEnv('CCC_WEBHOOK_SECRET', 'secret')
     vi.stubEnv('C3_BASE_URL', baseUrl)
     vi.stubEnv('DISCORD_BOT_TOKEN', 'discord-bot')
+    vi.stubEnv('C3_DISCORD_OWNER_IDS', 'chip')
     vi.stubEnv('SLACK_BOT_TOKEN', undefined)
     events = new EventEmitter()
     manager.on.mockImplementation(events.on.bind(events))
@@ -117,8 +120,8 @@ describe('Discord home report and reply flow', () => {
     manager.getActiveSession.mockReturnValue(undefined)
     const route = routeMessage([], {
       channelId: reportMessageId, parentId: homeChannelId, isThread: true,
-      isSelf: false, isSystem: false, authorIsBot: false,
-    })
+      isSelf: false, isSystem: false, authorIsBot: false, authorId: 'chip',
+    }, 'default', new Set(['chip']))
     expect(route).toEqual({ kind: 'home' })
     const reply = () => request('discord', {
       channelId: homeChannelId, threadId: reportMessageId, messageId: 'human-reply',

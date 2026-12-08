@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { readSync } from 'fs'
 
 const mockFs: Record<string, string> = {}
 const mockDirs: Record<string, string[]> = {}
@@ -41,6 +42,29 @@ describe('Claude sessions scanner', () => {
   it('returns empty array when projects dir does not exist', () => {
     const sessions = scanAllSessions()
     expect(sessions).toEqual([])
+  })
+
+  it('recovers the real cwd for a native session whose scanned path lost a hyphen', () => {
+    const projectsDir = '/home/testuser/.claude/projects'
+    const encoded = '-home-testuser-my-project'
+    const projectPath = '/home/testuser/my-project'
+    mockDirs[projectsDir] = [encoded]
+    mockDirs[`${projectsDir}/${encoded}`] = ['session-id.jsonl']
+    const fixture = Buffer.from([
+      JSON.stringify({ type: 'user', userType: 'external', message: { content: 'Find the real cwd' } }),
+      JSON.stringify({ type: 'assistant', message: { content: 'x'.repeat(4096) }, cwd: projectPath }),
+      '',
+    ].join('\n'))
+    const readFixture = (_fd: number, buffer: Buffer, offset: number, length: number, position: number) =>
+      fixture.copy(buffer, offset, position, position + length)
+    const read = vi.mocked(readSync)
+    const original = read.getMockImplementation()
+    read.mockImplementation(readFixture as typeof readSync)
+    try {
+      expect(findSession('session-id')?.projectPath).toBe(projectPath)
+    } finally {
+      if (original) read.mockImplementation(original)
+    }
   })
 
   it('scans sessions-index.json files across project dirs', () => {

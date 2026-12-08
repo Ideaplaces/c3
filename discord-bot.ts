@@ -1,6 +1,6 @@
 import { ensureToolPath } from './src/lib/env-path.js'
 ensureToolPath()
-import { Client, GatewayIntentBits, MessageReferenceType, TextChannel, ThreadAutoArchiveDuration, type Message, type ThreadChannel } from 'discord.js'
+import { ChannelType, Client, GatewayIntentBits, MessageReferenceType, Partials, TextChannel, ThreadAutoArchiveDuration, type Message, type ThreadChannel } from 'discord.js'
 import fs from 'fs'
 import path from 'path'
 import http from 'http'
@@ -87,6 +87,14 @@ function loadTriggers(): TriggersConfig {
 // C3_DISCORD_BOT_TOKEN_ENV. See ecosystem.config.cjs.
 const BOT_NAME = process.env.C3_DISCORD_BOT || DEFAULT_BOT_NAME
 const TOKEN_ENV = process.env.C3_DISCORD_BOT_TOKEN_ENV || 'DISCORD_BOT_TOKEN'
+const OWNER_IDS = new Set((process.env.C3_DISCORD_OWNER_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean))
+if (BOT_NAME === DEFAULT_BOT_NAME && !OWNER_IDS.size) {
+  console.warn('[Bot] C3_DISCORD_OWNER_IDS is unset or empty. Discord home and DM continuations are disabled.')
+}
+
+function canUseHome(msg: Message): boolean {
+  return BOT_NAME === DEFAULT_BOT_NAME && !msg.author.bot && OWNER_IDS.has(msg.author.id)
+}
 
 /** The triggers this process serves, read fresh so an edit to triggers.json needs no restart. */
 function myTriggers(): ChannelTrigger[] {
@@ -107,8 +115,10 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.DirectMessages,
     GatewayIntentBits.MessageContent,
   ],
+  partials: [Partials.Channel, Partials.Message],
 })
 
 client.on('ready', () => {
@@ -152,13 +162,13 @@ async function handleMessage(msg: Message, source: 'gateway' | 'replay') {
   if (!trigger) return { started: false, reason: 'channel not served by this bot' }
 
   const like = toLike(msg)
-  const originReply = msg.channel.isThread() && !msg.author.bot
+  const originReply = msg.channel.isThread() && canUseHome(msg)
     ? { threadId: msg.channel.id, parentChannelId: msg.channel.parentId, messageId: msg.id, text: extractDiscordText(like) }
     : undefined
 
   async function skipChannelTrigger(reason: string) {
     if (!originReply?.text || !msg.channel.isThread()) return { started: false, reason }
-    const starter = BOT_NAME === DEFAULT_BOT_NAME ? await fetchHomeStarter(client, msg.channel) : null
+    const starter = await fetchHomeStarter(client, msg.channel)
     const result = await startSession(msg, {
       channelId: msg.channelId, text: originReply.text, subjectId: msg.id, threadId: originReply.threadId,
       followUp: originReply.text, homeThread: true, originReply, starterText: starter ? extractDiscordText(toLike(starter)) : undefined,
@@ -237,13 +247,17 @@ async function startSession(msg: Message, options: {
   followUp?: string
   threadCreated?: boolean
   homeThread?: boolean
+  preferHome?: boolean
+  directMessage?: { targetId?: string }
   starterText?: string
   originReply?: { threadId: string; parentChannelId: string | null; messageId: string; text: string }
 }) {
-  const { channelId, text, subjectId, threadId, announce, followUp, threadCreated = false, homeThread, originReply, starterText } = options
+  const {
+    channelId, text, subjectId, threadId, announce, followUp, threadCreated = false, homeThread, preferHome, directMessage, originReply, starterText,
+  } = options
   const replyId = originReply?.messageId ?? subjectId
   let registered: (() => void) | undefined
-  if ((homeThread || originReply) && !registeringReplies.has(replyId)) {
+  if ((homeThread || originReply || preferHome || directMessage) && !registeringReplies.has(replyId)) {
     // A fast completion may call back before the webhook sends us the session ID.
     registeringReplies.set(replyId, new Promise<void>(resolve => { registered = resolve }))
   }
@@ -263,6 +277,8 @@ async function startSession(msg: Message, options: {
         threadCreated,
         followUp,
         homeThread,
+        preferHome,
+        directMessage,
         starterText,
         starterAuthorIsBot: starterText === undefined ? undefined : true,
         originReply,
@@ -273,14 +289,18 @@ async function startSession(msg: Message, options: {
     const data = await response.json() as { sessionId?: string; trigger?: string; status?: string; error?: string }
 
     const busyThreadId = originReply?.threadId ?? threadId
-    if (response.status === 409 && busyThreadId) {
-      // The thread's session is still answering the previous message.
+    if (response.status === 409 && (busyThreadId || directMessage)) {
       try {
-        const thread = await client.channels.fetch(busyThreadId)
-        const nonce = nonceFor(`${busyThreadId}:${msg.id}:busy`)
-        if (thread?.isThread()) await thread.send({ content: BUSY_NOTE, nonce, enforceNonce: true })
+        const nonce = nonceFor(`${busyThreadId ?? channelId}:${msg.id}:busy`)
+        const notice = { content: BUSY_NOTE, nonce, enforceNonce: true }
+        if (directMessage) {
+          await msg.reply(notice)
+        } else if (busyThreadId) {
+          const thread = await client.channels.fetch(busyThreadId)
+          if (thread?.isThread()) await thread.send(notice)
+        }
       } catch (err) {
-        console.warn(`[Bot] Could not post busy notice in ${busyThreadId}:`, err)
+        console.warn(`[Bot] Could not post busy notice in ${busyThreadId ?? channelId}:`, err)
       }
       return { started: false, reason: 'thread session busy' }
     }
@@ -292,7 +312,7 @@ async function startSession(msg: Message, options: {
       const pendingThreadId = homeReply ? originReply.threadId : threadId
       const pendingMessageId = homeReply ? originReply.messageId : subjectId
       pendingSessions.set(`${data.sessionId}:${pendingMessageId}`, {
-        channelId, messageId: pendingMessageId, threadId: pendingThreadId, startedAt: Date.now(),
+        channelId, messageId: pendingMessageId, threadId: pendingThreadId, directMessage: Boolean(directMessage), startedAt: Date.now(),
       })
       console.log(`[Bot] Session started: ${data.sessionId} for trigger "${data.trigger}"`)
       if (followUp) await react(msg, '👀')
@@ -357,43 +377,71 @@ async function startThreadReply(msg: Message, thread: ThreadChannel, trigger: Bo
     .map(asLine)
   const followUp = extractDiscordText(toLike(msg))
   const text = composeThreadText(starter ? asLine(starter) : null, replies, msg.author.username, followUp)
+  const preferHome = canUseHome(msg)
+  const starterText = preferHome && starter?.id === thread.id && starter.author.id === client.user?.id
+    ? extractDiscordText(toLike(starter)) : undefined
   console.log(`[Bot] thread reply ${msg.id} in ${trigger.name}/${thread.id} from ${msg.author.username}: ${msg.content.slice(0, 100).replace(/\n/g, ' ')}`)
   // `text` carries the whole thread for a new session; `followUp` is the new message
   // alone, which the server uses to resume the thread's own session when it has one.
-  return startSession(msg, { channelId: trigger.channelId, text, subjectId: msg.id, threadId: thread.id, followUp })
+  return startSession(msg, {
+    channelId: trigger.channelId, text, subjectId: msg.id, threadId: thread.id, followUp, preferHome, starterText,
+  })
 }
 
-async function handleHomeThreadReply(msg: Message, targetId?: string) {
+async function handleHomeThreadReply(msg: Message, target?: Message) {
   const followUp = extractDiscordText(toLike(msg))
   if (!followUp) return
   const thread = msg.channel.isThread() ? msg.channel : null
   const channelId = thread ? thread.parentId : msg.channelId
-  const threadId = thread?.id ?? targetId
+  const threadId = thread?.id ?? target?.id
   if (!channelId || !threadId) return
-  const starter = thread ? await fetchHomeStarter(client, thread) : await fetchOwnReplyTarget(client, msg, threadId)
+  const starter = thread ? await fetchHomeStarter(client, thread) : target
   if (!thread && (!starter || !await ensureHomeReplyThread(client, starter, channelId, threadNameFor(toLike(starter))))) return
   await startSession(msg, {
-    channelId, text: followUp, subjectId: msg.id, threadId, followUp, homeThread: true,
+    channelId, text: followUp, subjectId: msg.id, threadId, followUp, homeThread: true, preferHome: Boolean(target),
     starterText: starter ? extractDiscordText(toLike(starter)) : undefined,
   })
 }
 
-client.on('messageCreate', async (msg) => {
-  const route = routeMessage(Object.values(loadTriggers().channels), {
+async function onMessageCreate(msg: Message) {
+  const isDirectMessage = msg.channel.type === ChannelType.DM
+  if (isDirectMessage && msg.reference?.type === MessageReferenceType.Forward) return
+  const triggers = Object.values(loadTriggers().channels)
+  const incoming = {
     channelId: msg.channelId,
+    authorId: msg.author.id,
     parentId: msg.channel.isThread() ? msg.channel.parentId : null,
     isThread: msg.channel.isThread(),
+    isDirectMessage,
     isSelf: msg.author.id === client.user?.id,
     isSystem: msg.system,
     authorIsBot: msg.author.bot,
     referencedMessageId: replyReference(msg),
-    referencedAuthorIsSelf: true, // The home-reply handler fetches the target and verifies ownership.
-  }, BOT_NAME)
+    referencedAuthorIsSelf: true,
+  }
+  let route = routeMessage(triggers, incoming, BOT_NAME, OWNER_IDS)
+  let target: Message | null = null
+  const targetId = route.kind === 'home-reply' || route.kind === 'home-dm' ? route.targetId : undefined
+  if (targetId) {
+    if (!extractDiscordText(toLike(msg))) return
+    target = await fetchOwnReplyTarget(client, msg, targetId)
+    if (!target) route = routeMessage(triggers, { ...incoming, referencedAuthorIsSelf: false }, BOT_NAME, OWNER_IDS)
+  }
   if (route.kind === 'channel') await handleMessage(msg, 'gateway')
   else if (route.kind === 'thread') await handleThreadReply(msg, route.trigger)
   else if (route.kind === 'home') await handleHomeThreadReply(msg)
-  else if (route.kind === 'home-reply') await handleHomeThreadReply(msg, route.targetId)
-})
+  else if (route.kind === 'home-reply' && target) await handleHomeThreadReply(msg, target)
+  else if (route.kind === 'home-dm') {
+    const followUp = extractDiscordText(toLike(msg))
+    if (!followUp) return
+    await startSession(msg, {
+      channelId: msg.channelId, text: followUp, subjectId: msg.id, followUp, directMessage: { targetId: target?.id },
+      starterText: target ? extractDiscordText(toLike(target)) : undefined,
+    })
+  }
+}
+
+client.on('messageCreate', onMessageCreate)
 
 function readJsonBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve) => {

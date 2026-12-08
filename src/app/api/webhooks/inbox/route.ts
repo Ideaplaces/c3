@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     if (!origin || origin.kind === 'c3') {
       const label = sessionId ? sessionManager.getActiveSession(sessionId)?.label : undefined
       if (!sessionId || !isReportThreadLabel(label)) return Response.json({ status: 'not-a-trigger-run' })
-      return registered(registerHomeThread(sourceMessageId, { sessionId, trigger: label }))
+      return registered(registerHomeThread(sourceMessageId, { sessionId, trigger: label, sourceChannelId }))
     }
     if (origin.kind === 'local') {
       const { sessionId: id, cwd } = origin
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
         return Response.json({ error: 'Local origin requires a session UUID and an absolute cwd' }, { status: 400 })
       }
       return registered(registerHomeThread(sourceMessageId, {
-        sessionId: id, trigger: `local:${id.slice(0, 8)}`, projectPath: cwd, head: text,
+        sessionId: id, trigger: `local:${id.slice(0, 8)}`, projectPath: cwd, head: text, sourceChannelId,
         registration: originKey(sourceChannelId, 'local', id, cwd),
       }))
     }
@@ -69,7 +69,7 @@ export async function POST(request: Request) {
       if (sessionForThread(sourceMessageId)?.registration === registration) return registered('already')
       if (!getContinuationProfile(profile)) return Response.json({ error: 'Unknown continuation profile' }, { status: 400 })
       return registered(registerHomeThread(sourceMessageId, {
-        sessionId: `pending:${sourceMessageId}`, trigger: `continue:${profile}`, head: text, context, registration,
+        sessionId: `pending:${sourceMessageId}`, trigger: `continue:${profile}`, head: text, context, registration, sourceChannelId,
       }))
     }
     return Response.json({ error: 'Unknown origin kind' }, { status: 400 })

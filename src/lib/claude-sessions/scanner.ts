@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, existsSync, statSync, openSync, readSync, closeSync } from 'fs'
-import { join, basename } from 'path'
+import { join, basename, dirname, isAbsolute } from 'path'
 import { homedir } from 'os'
 
 const CLAUDE_PROJECTS_DIR = join(homedir(), '.claude', 'projects')
@@ -15,6 +15,7 @@ export interface ClaudeSessionEntry {
   modified: string
   gitBranch: string
   projectPath: string
+  projectPathInferred?: true
   isSidechain: boolean
 }
 
@@ -107,10 +108,10 @@ function extractLastPrompt(filePath: string): string {
 /**
  * Extract basic metadata from the first few lines of a JSONL file.
  */
-function extractFromJSONL(filePath: string, sessionId: string, dirName: string): ClaudeSessionEntry | null {
+function extractFromJSONL(filePath: string, sessionId: string, fallbackProjectPath: string, headBytes?: number): ClaudeSessionEntry | null {
   try {
     const stat = statSync(filePath)
-    const head = readFileHead(filePath)
+    const head = readFileHead(filePath, headBytes)
     if (!head) return null
 
     const lines = head.split('\n').filter(Boolean)
@@ -162,7 +163,8 @@ function extractFromJSONL(filePath: string, sessionId: string, dirName: string):
       created: created || stat.birthtime.toISOString(),
       modified: new Date(stat.mtimeMs).toISOString(),
       gitBranch: gitBranch || '',
-      projectPath: projectPath || decodeProjectDir(dirName),
+      projectPath: projectPath || fallbackProjectPath,
+      ...(!projectPath ? { projectPathInferred: true as const } : {}),
       isSidechain,
     }
   } catch {
@@ -221,7 +223,7 @@ export function scanAllSessions(): ClaudeSessionEntry[] {
           const sessionId = file.replace('.jsonl', '')
           if (indexedIds.has(sessionId)) continue
 
-          const entry = extractFromJSONL(join(dirPath, file), sessionId, dir)
+          const entry = extractFromJSONL(join(dirPath, file), sessionId, decodeProjectDir(dir))
           if (entry && !entry.isSidechain) {
             allEntries.push(entry)
           }
@@ -249,8 +251,10 @@ export function scanAllSessions(): ClaudeSessionEntry[] {
  * Find a specific session by ID across all project directories.
  */
 export function findSession(sessionId: string): ClaudeSessionEntry | undefined {
-  const all = scanAllSessions()
-  return all.find((e) => e.sessionId === sessionId)
+  const entry = scanAllSessions().find(e => e.sessionId === sessionId)
+  if (!entry?.projectPathInferred) return entry
+  const projectPath = projectPathForTranscript(entry.fullPath, sessionId)
+  return projectPath ? { ...entry, projectPath } : entry
 }
 
 /**
@@ -259,6 +263,16 @@ export function findSession(sessionId: string): ClaudeSessionEntry | undefined {
  */
 export function decodeProjectDir(dirName: string): string {
   return dirName.replace(/-/g, '/')
+}
+
+export function projectPathForTranscript(filePath: string, sessionId: string): string | undefined {
+  // Read a larger first record for a single fork, where the prompt can be several KB long.
+  const projectPath = extractFromJSONL(filePath, sessionId, '', 64 * 1024)?.projectPath
+  if (typeof projectPath === 'string' && isAbsolute(projectPath)) return projectPath
+  // The directory encoding loses literal hyphens. Use the decoded path only if it exists.
+  const decoded = decodeProjectDir(basename(dirname(filePath)))
+  if (isAbsolute(decoded) && existsSync(decoded)) return decoded
+  return undefined
 }
 
 /**

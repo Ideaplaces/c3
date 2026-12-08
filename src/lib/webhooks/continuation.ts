@@ -1,6 +1,6 @@
 import { forkSession } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
-import { getSessionJSONLPath } from '@/lib/claude-sessions/scanner'
+import { getSessionJSONLPath, projectPathForTranscript } from '@/lib/claude-sessions/scanner'
 import { sessionManager } from '@/lib/sdk/session-manager'
 import { getSession } from '@/lib/store/sessions'
 import { getContinuationProfile, loadPromptTemplate } from '@/lib/triggers/config'
@@ -11,8 +11,10 @@ interface ContinuationReply {
   channelId: string
   author: string
   reply: string
-  onEnded: (sessionId: string, reason: string, projectPath: string) => void
+  onEnded: (sessionId: string, reason: string, projectPath: string, notice?: string) => void
 }
+
+const FORK_FALLBACK_NOTICE = 'Could not fork the session that posted this; answering from a fresh session.'
 
 export function defaultContinuation(threadId: string, head: string): ThreadLink {
   return { sessionId: `pending:${threadId}`, trigger: 'continue:default', linkedAt: new Date().toISOString(), head }
@@ -28,11 +30,15 @@ export function needsContinuation(link: ThreadLink): boolean {
 
 async function prepareContinuation(link: ThreadLink, { reply, author, threadId, channelId }: ContinuationReply) {
   const local = link.trigger.startsWith('local:')
-  if (local && link.projectPath && getSessionJSONLPath(link.sessionId)) {
+  const transcript = local ? getSessionJSONLPath(link.sessionId) : null
+  const forkDir = transcript
+    ? getSession(link.sessionId)?.projectPath ?? projectPathForTranscript(transcript, link.sessionId) ?? link.projectPath
+    : undefined
+  if (forkDir) {
     try {
-      const { sessionId } = await forkSession(link.sessionId, { dir: link.projectPath })
+      const { sessionId } = await forkSession(link.sessionId, { dir: forkDir })
       return {
-        sessionId, resume: true as const, projectPath: link.projectPath, label: 'reply:local',
+        sessionId, resume: true as const, projectPath: forkDir, label: 'reply:local',
         prompt: followUpPrompt(author, reply), permissionMode: 'default',
       }
     } catch (err) {
@@ -55,6 +61,7 @@ async function prepareContinuation(link: ThreadLink, { reply, author, threadId, 
       sessionId: link.pendingStart ? link.sessionId : randomUUID(), label: `reply:${profile}`, profile, projectPath: config.projectPath,
       prompt: `${prompt.trimEnd()}\n\n${DISCORD_DRAFT_INSTRUCTION}`,
       model: config.model, maxDurationMs: config.maxDurationMs, permissionMode: config.permissionMode ?? 'default',
+      notice: local || link.pendingStart?.useHeadAsContext ? FORK_FALLBACK_NOTICE : undefined,
     }
   } catch (err) {
     console.error(`[Discord Continuation] Could not load profile "${profile}" for ${threadId}:`, err)
@@ -68,7 +75,7 @@ export async function startContinuation(
   const prepared = await prepareContinuation(link, options)
   if (!prepared) return null
 
-  const { profile, ...start } = prepared
+  const { profile, notice, ...start } = prepared
   const { sessionId, label, projectPath } = start
   const { pendingStart, ...previous } = link
   const discordReplies = { ...link.discordReplies }
@@ -78,7 +85,7 @@ export async function startContinuation(
   const onSessionEnded = (id: string, reason: string) => {
     if (id !== sessionId) return
     sessionManager.removeListener('session_ended', onSessionEnded)
-    return options.onEnded(id, reason, projectPath)
+    return options.onEnded(id, reason, projectPath, notice)
   }
   sessionManager.on('session_ended', onSessionEnded)
   try {

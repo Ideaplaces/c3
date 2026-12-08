@@ -20,6 +20,8 @@ interface ThreadSession {
 
 export interface ThreadLink extends ThreadSession {
   projectPath?: string
+  sourceChannelId?: string
+  lastDirectReplyAt?: string
   head?: string
   context?: string
   registration?: string
@@ -32,6 +34,7 @@ export interface ThreadLink extends ThreadSession {
 
 const MAX_AGE_MS = 30 * 86_400_000
 const HOME_RETENTION_MS = 60 * 86_400_000
+const DIRECT_REPLY_MAX_AGE_MS = 86_400_000
 
 export function isThreadLinkExpired(link: ThreadSession, now = new Date(), maxAgeMs = MAX_AGE_MS): boolean {
   return !(Date.parse(link.linkedAt) >= now.getTime() - maxAgeMs)
@@ -71,8 +74,13 @@ function isThreadSession(value: unknown): value is ThreadSession & Record<string
 
 function isThreadLink(value: unknown): boolean {
   if (!isThreadSession(value)) return false
-  const { trigger, sessionId, projectPath, head, context, registration, profile, pendingStart, discordChannel, discordReplies, slackReplies } = value
+  const {
+    trigger, sessionId, projectPath, sourceChannelId, lastDirectReplyAt, head, context, registration, profile,
+    pendingStart, discordChannel, discordReplies, slackReplies,
+  } = value
   if (projectPath !== undefined && !isNonemptyString(projectPath)) return false
+  if (sourceChannelId !== undefined && !isNonemptyString(sourceChannelId)) return false
+  if (lastDirectReplyAt !== undefined && (typeof lastDirectReplyAt !== 'string' || !Number.isFinite(Date.parse(lastDirectReplyAt)))) return false
   if (head !== undefined && typeof head !== 'string') return false
   if (context !== undefined && (typeof context !== 'string' || context.length > 8000)) return false
   if (registration !== undefined && !isNonemptyString(registration)) return false
@@ -113,6 +121,18 @@ export function sessionForThread(threadId: string, file = threadsFile()): Thread
   if (!Object.hasOwn(links, threadId)) return null
   const link = links[threadId]
   return isHomeThreadLabel(link.trigger) ? retainedHomeLink(link, new Date()) ?? null : link
+}
+
+export function directMessageConversation(channelId: string, messageId: string, now = new Date()): string | undefined {
+  let latest: { id: string; time: number } | undefined
+  for (const [id, link] of Object.entries(read(threadsFile()))) {
+    if (link.sourceChannelId !== channelId || !isHomeThreadLabel(link.trigger) || isThreadLinkExpired(link, now, HOME_RETENTION_MS)) continue
+    if (link.discordReplies && Object.hasOwn(link.discordReplies, messageId)) return id
+    const time = Date.parse(link.lastDirectReplyAt ?? link.linkedAt)
+    if (time < now.getTime() - DIRECT_REPLY_MAX_AGE_MS) continue
+    if (!latest || time >= latest.time) latest = { id, time }
+  }
+  return latest?.id
 }
 
 export function linkThread(threadId: string, sessionId: string, trigger: string, now = new Date(), file = threadsFile()): void {

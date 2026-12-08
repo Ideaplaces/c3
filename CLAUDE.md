@@ -139,8 +139,9 @@ using `sourceChannelId`, `sourceMessageId`, `text`, and an optional `origin`.
   `200 not-a-trigger-run`. The Slack webhook also links reports it posts directly.
 - Use `{"kind":"local","sessionId":"<uuid>","cwd":"/absolute/path"}` for a
   chipdev Claude Code transcript. The first reply forks it and starts a turn on
-  the fork. If C3 cannot fork the transcript, it uses the `default` profile with
-  the post text as context.
+  the fork from the transcript's project directory. If C3 cannot fork the
+  transcript, it uses the `default` profile with the post text as context and
+  says in the answer that it used a fresh session.
 - Use `{"kind":"continue","profile":"<name>","context":"<text>"}` to supply
   context from a script or another machine. Context can be empty and has an
   8,000-character limit. Unknown profiles return 400.
@@ -150,12 +151,23 @@ registration is a no-op. A different eligible origin for the same message
 returns 409 and preserves the first link. If a reply reaches C3 before an
 explicit registration, the default continuation can claim the thread first.
 
-In a channel without a configured trigger, a human Discord Reply to a post by
-the default bot opens or reuses the thread whose ID is the post's message ID.
-Replies inside that thread use the same conversation. An unregistered post
-by the bot starts the `default` continuation profile on its first reply.
-Configured thread triggers keep their own routing. Replies without text,
-embeds, or attachments are ignored.
+Set `C3_DISCORD_OWNER_IDS` to a comma-separated list of Discord user IDs.
+The default bot accepts home and DM continuations from those users only.
+An empty list disables continuations and logs a warning at startup.
+
+An owner's Discord Reply to a post from the default bot opens or reuses the
+thread whose ID is the post's message ID. This applies in unconfigured
+channels and in channels with `thread: true` and no mention or webhook filter.
+Owner replies inside that thread can continue the same registered conversation.
+An unregistered bot post starts the `default` continuation profile on its
+first reply. Configured triggers still handle their ordinary messages.
+Replies without text, embeds, or attachments are ignored.
+
+In a DM, an owner's Reply to a bot post uses the post's message ID to find
+the conversation. A message without a reference continues the most recently
+registered or used conversation in that DM within the last 24 hours. C3
+ignores it when no recent link exists. The answer and each draft reply
+directly to the owner's DM.
 
 Define profiles in the optional `continuations` map in `triggers.json`. Each
 profile has a `prompt` file in the prompts directory, a `projectPath`, and
@@ -173,9 +185,10 @@ is older than 30 days, C3 posts the original session URL when available. C3
 stops using home links after 60 days and prunes them on write. A malformed
 or unreadable thread-link file is preserved for recovery and the operation fails.
 
-The agent can wrap text intended for copying in `<draft>…</draft>`. C3 posts
-each trimmed draft of at most 2,000 characters as its own thread message.
-Longer drafts stay in the answer and can be read in full in the session.
+The agent can wrap text intended for copying in `<draft>…</draft>`. For
+successful runs, C3 posts each nonempty trimmed draft of at most 2,000
+characters as its own message. Draft tags in code remain literal. The answer
+flags oversized drafts, which can be read in full in the session.
 Quiet webhook reports without an ask for Chip are archived after delivery.
 Failed runs and reports that ask Chip stay open.
 

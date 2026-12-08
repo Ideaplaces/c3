@@ -1,11 +1,11 @@
 import { extractDiscordDrafts } from '@/lib/discord-bot/drafts'
-import { formatSessionResult } from '@/lib/discord-bot/logic'
+import { formatSessionResult, isHomeReplyTrigger } from '@/lib/discord-bot/logic'
 import { sessionManager } from '@/lib/sdk/session-manager'
 import { getChannelTrigger, loadPromptTemplate } from '@/lib/triggers/config'
 import { runPrecheck } from '@/lib/triggers/precheck'
 import { recordSkippedRun } from '@/lib/usage'
 import { nonceFor, postDiscordMessage } from '@/lib/webhooks/discord-mirror'
-import { archiveThread, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
+import { archiveThread, directMessageConversation, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
 import { detectSessionFailure } from '@/lib/webhooks/failure-detector'
 import { handleHomeReply } from '@/lib/webhooks/home-thread'
 import { extractSessionSummary, resumeOrStart, withThreadLock } from '@/lib/webhooks/thread-session'
@@ -20,13 +20,15 @@ export async function POST(request: Request) {
   const body = await request.json()
   const {
     channelId, message, author, messageId, threadId, threadCreated, followUp,
-    homeThread, originReply, callbackUrl, starterText, starterAuthorIsBot,
+    homeThread, preferHome, directMessage, originReply, callbackUrl, starterText, starterAuthorIsBot,
   } = body as {
     channelId?: string; message?: string; author?: string; messageId?: string; threadId?: string; threadCreated?: boolean
     callbackUrl?: string
     /** The person's new message alone, the original session already has the context. */
     followUp?: string
     homeThread?: boolean
+    preferHome?: boolean
+    directMessage?: { targetId?: string }
     starterText?: string
     starterAuthorIsBot?: boolean
     /** The reply's own thread when a trigger is configured directly on it. */
@@ -39,20 +41,47 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Missing channelId or message' }, { status: 400 })
   }
 
+  const botStarter = starterAuthorIsBot === true && typeof starterText === 'string' ? starterText : undefined
+  if (directMessage) {
+    if (!reply) return Response.json({ status: 'ignored' })
+    if (typeof messageId !== 'string' || !messageId.trim()) {
+      return Response.json({ error: 'Missing messageId for a direct reply' }, { status: 400 })
+    }
+    if (directMessage.targetId !== undefined &&
+        (typeof directMessage.targetId !== 'string' || !directMessage.targetId.trim() || botStarter === undefined)) {
+      return Response.json({ error: 'Expected a verified direct reply target' }, { status: 400 })
+    }
+    return await withThreadLock(`discord-dm-reply:${messageId}`, async () => {
+      const conversationId = directMessage.targetId ?? directMessageConversation(channelId, messageId)
+      if (!conversationId) return Response.json({ status: 'ignored' })
+      const token = process.env.DISCORD_BOT_TOKEN
+      const handled = await handleHomeReply({
+        channelId, threadId: conversationId, messageId, reply, author: author || 'someone', token, starterText: botStarter,
+        directMessage: true,
+        onEnded: (sessionId, reason, projectPath, notice) => postSessionResult({
+          sessionId, reason, projectPath, channelId, messageId, callbackUrl, token, notice,
+          directMessage: true, webhookTrigger: false,
+        }),
+      })
+      return handled ?? Response.json({ status: 'ignored' })
+    }, () => Response.json({ status: 'busy' }, { status: 409 }))
+  }
+
   const trigger = getChannelTrigger(channelId)
   let parentTrigger = trigger
   if (originReply) parentTrigger = originReply.parentChannelId ? getChannelTrigger(originReply.parentChannelId) : null
-  if (replyThreadId && isThreadReply && !parentTrigger?.thread) {
+  const preferConfiguredHome = preferHome === true && !originReply && parentTrigger && isHomeReplyTrigger(parentTrigger)
+  if (replyThreadId && isThreadReply && (!parentTrigger?.thread || preferConfiguredHome)) {
     const replyMessageId = originReply?.messageId ?? messageId
-    const configuredToken = homeThread === true && !originReply ? undefined : trigger?.discordBotToken
+    const configuredToken = (homeThread === true || preferConfiguredHome) && !originReply ? undefined : trigger?.discordBotToken
     const token = configuredToken || process.env.DISCORD_BOT_TOKEN
     const handled = await handleHomeReply({
       channelId: originReply?.parentChannelId || channelId,
       threadId: replyThreadId, messageId: replyMessageId, reply: originReply?.text ?? reply, author: author || 'someone', token,
-      starterText: homeThread === true && starterAuthorIsBot === true && typeof starterText === 'string' ? starterText : undefined,
-      onEnded: (sessionId, reason, projectPath) => postSessionResult({
+      starterText: homeThread === true || preferConfiguredHome ? botStarter : undefined,
+      onEnded: (sessionId, reason, projectPath, notice) => postSessionResult({
         sessionId, reason, projectPath, channelId, threadId: replyThreadId, messageId: replyMessageId, callbackUrl,
-        token, webhookTrigger: false,
+        token, notice, webhookTrigger: false,
       }),
     })
     if (handled) return handled
@@ -128,18 +157,25 @@ async function postSessionResult(options: {
   messageId?: string
   callbackUrl?: string
   token?: string
+  directMessage?: boolean
+  notice?: string
   webhookTrigger: boolean
 }): Promise<void> {
-  const { sessionId, reason, projectPath, channelId, threadId, messageId, callbackUrl, token, webhookTrigger } = options
+  const { sessionId, reason, projectPath, channelId, threadId, messageId, callbackUrl, token, directMessage, notice, webhookTrigger } = options
   console.log(`[Webhook] Session ${sessionId} ended (${reason})`)
   try {
     const events = sessionManager.getRunEvents(sessionId)
     const failure = detectSessionFailure(events, reason)
     const summary = extractSessionSummary(events, reason)
-    const { answer, drafts } = threadId && !failure.failed ? extractDiscordDrafts(summary) : { answer: summary, drafts: [] }
+    const { answer, drafts, oversized } = (threadId || directMessage) && !failure.failed
+      ? extractDiscordDrafts(summary)
+      : { answer: summary, drafts: [], oversized: false }
+    const notices = notice ? [notice] : []
+    if (oversized) notices.push("A draft exceeded Discord's 2,000-character limit. Read it in full in the session.")
     const result = {
       sessionId, reason, summary: answer.slice(0, 1500), projectPath, failed: failure.failed,
       failureReason: failure.failed ? failure.reason : undefined,
+      ...(notices.length ? { notices } : {}),
     }
 
     const nonce = messageId ? nonceFor(`${sessionId}:${messageId}`) : undefined
@@ -149,18 +185,18 @@ async function postSessionResult(options: {
     const archive = threadId && shouldArchiveThread({ webhookTrigger, failed: failure.failed, summary })
     let replied = false
     if (token && (threadId || messageId)) {
+      const destination = threadId ?? channelId
+      const replyTo = threadId ? undefined : messageId
       const baseUrl = process.env.C3_BASE_URL || 'http://localhost:8347'
       const content = formatSessionResult(result, baseUrl)
-      const posted = await postDiscordMessage(token, threadId || channelId, content, threadId ? undefined : messageId, undefined, nonce)
+      const posted = await postDiscordMessage(token, destination, content, replyTo, undefined, nonce)
       if (posted) {
         replied = true
         console.log(`[Webhook] Discord reply sent for session ${sessionId}`)
-        if (threadId) {
-          while (pendingDrafts.length) {
-            const draft = pendingDrafts[0]
-            if (!await postDiscordMessage(token, threadId, draft.content, undefined, undefined, draft.nonce)) break
-            pendingDrafts.shift()
-          }
+        while (pendingDrafts.length) {
+          const draft = pendingDrafts[0]
+          if (!await postDiscordMessage(token, destination, draft.content, replyTo, undefined, draft.nonce)) break
+          pendingDrafts.shift()
         }
         if (threadId && !pendingDrafts.length && archive) {
           await archiveThread(token, threadId)
