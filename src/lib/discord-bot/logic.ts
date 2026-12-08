@@ -219,7 +219,7 @@ export interface IncomingLike {
 }
 
 export type Route<T> = { kind: 'channel'; trigger: T } | { kind: 'thread'; trigger: T } |
-  { kind: 'home' } | { kind: 'home-reply'; targetId: string } | { kind: 'home-dm'; targetId?: string } | { kind: 'ignore' }
+  { kind: 'thread-on'; trigger: T; targetId: string } | { kind: 'home' } | { kind: 'home-reply'; targetId: string } | { kind: 'home-dm'; targetId?: string } | { kind: 'ignore' }
 
 export function isHomeReplyTrigger(trigger: BotChannelTrigger): boolean {
   return Boolean(trigger.thread && !trigger.mention && !trigger.webhookId)
@@ -246,7 +246,8 @@ export function routeMessage<T extends BotChannelTrigger>(
   const own = triggers.find(t => t.channelId === msg.channelId)
   if (own) {
     if ((own.bot ?? DEFAULT_BOT_NAME) !== botName) return { kind: 'ignore' }
-    if (canUseHome && !msg.isThread && targetId && isHomeReplyTrigger(own)) return { kind: 'home-reply', targetId }
+    // A Reply on the bot's post is a reply in the thread on it, answered by the channel's own agent.
+    if (canUseHome && !msg.isThread && targetId && isHomeReplyTrigger(own)) return { kind: 'thread-on', trigger: own, targetId }
     return { kind: 'channel', trigger: own }
   }
   if (msg.authorIsBot) return { kind: 'ignore' }

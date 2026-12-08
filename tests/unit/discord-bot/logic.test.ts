@@ -218,9 +218,10 @@ describe('routeMessage', () => {
     expect(routeMessage(triggers, { ...thread, parentId: 'C1', authorId: 'guest' }, 'default', owners))
       .toEqual({ kind: 'thread', trigger: triggers[0] })
   })
-  it('routes an owner Reply to the bot post in a thread trigger and preserves mention and webhook triggers', () => {
+  it('routes an owner Reply to the bot post in a thread trigger to that trigger, in the thread on the post', () => {
+    // The same as a reply inside that thread: the channel's own reply agent answers (linkedin-write-reply, superfans).
     const reply = { ...base, authorId: 'owner', referencedMessageId: 'head', referencedAuthorIsSelf: true }
-    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'home-reply', targetId: 'head' })
+    expect(routeMessage(triggers, reply, 'default', owners)).toEqual({ kind: 'thread-on', trigger: triggers[0], targetId: 'head' })
     expect(routeMessage(triggers, { ...reply, referencedAuthorIsSelf: false }, 'default', owners))
       .toEqual({ kind: 'channel', trigger: triggers[0] })
     for (const trigger of triggers.slice(1, 4)) {

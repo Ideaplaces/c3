@@ -18,7 +18,7 @@ vi.mock('discord.js', () => ({
     user = { id: 'chip-bot' }
     channels = { fetch: async (id: string) => id === 'dm'
       ? { id, isThread: () => false, send: dmSend }
-      : { id, parentId: 'home', isThread: () => true, send: threadSend } }
+      : { id, parentId: 'home', isThread: () => true, send: threadSend, fetchStarterMessage: async () => null, messages: { fetch: async () => new Map() } } }
     on(event: string, listener: (message: unknown) => Promise<void>) { listeners.set(event, listener) }
     login() {}
   },
@@ -381,7 +381,7 @@ describe('Discord answerable posts', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('resumes a registered bot post from a Reply in a configured thread channel', async () => {
+  it('answers a Reply on a bot post in a thread trigger channel with that trigger, in the thread on the post', async () => {
     threadStore.linkThread('head', 'report-session', 'cron:daily')
     writeFileSync(join(process.env.C3_CONFIG_DIR!, 'triggers.json'), JSON.stringify({
       channels: { engage: { name: 'engage', channelId: 'home', thread: true, projectPath: '/research', prompt: 'continue.md' } },
@@ -397,21 +397,11 @@ describe('Discord answerable posts', () => {
     })
     expect(startThread).toHaveBeenCalledExactlyOnceWith({ name: head, autoArchiveDuration: 4320 })
     expect(incomingThread).not.toHaveBeenCalled()
-    expect(manager.startSession).not.toHaveBeenCalled()
-    expect(manager.resumeSession).toHaveBeenCalledExactlyOnceWith('report-session', expect.stringContaining('Follow up'), expect.anything())
-    const thread = {
-      id: 'head', parentId: 'home', isThread: () => true,
-      fetchStarterMessage: vi.fn().mockRejectedValue(new Error('Starter unavailable')),
-      messages: { fetch: async () => new Map() },
-    }
-    callbackTransport = deliverCallback
-    await finish('report-session', 'First answer.')
-    await listeners.get('messageCreate')!({ ...message('reply-2', 'Still following up'), channelId: 'head', channel: thread })
-    expect(manager.startSession).not.toHaveBeenCalled()
-    expect(manager.resumeSession).toHaveBeenNthCalledWith(2, 'report-session', expect.stringContaining('Still following up'), expect.anything())
+    expect(manager.resumeSession).not.toHaveBeenCalled()
+    expect(manager.startSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectPath: '/research', label: 'discord:engage' }))
   })
 
-  it('uses the default continuation for a bot starter in a configured thread without a registered link', async () => {
+  it('answers a reply inside a thread trigger channel with that trigger, never the default continuation', async () => {
     writeFileSync(join(process.env.C3_CONFIG_DIR!, 'triggers.json'), JSON.stringify({
       channels: { engage: { name: 'engage', channelId: 'home', thread: true, projectPath: '/research', prompt: 'continue.md' } },
       continuations: { default: { projectPath: '/default', prompt: 'continue.md' } },
@@ -422,13 +412,8 @@ describe('Discord answerable posts', () => {
       id: 'head', parentId: 'home', isThread: () => true, fetchStarterMessage: async () => starter,
       messages: { fetch: async () => new Map() },
     }
-    const receive = listeners.get('messageCreate')!
-    await receive({ ...message('empty', ' '), channelId: 'head', channel })
-    expect(manager.startSession).not.toHaveBeenCalled()
-    await receive({ ...message('reply-1', 'Follow up'), channelId: 'head', channel })
-    expect(manager.startSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      projectPath: '/default', label: 'reply:default', prompt: expect.stringContaining('Reply=Follow up'),
-    }))
+    await listeners.get('messageCreate')!({ ...message('reply-1', 'Follow up'), channelId: 'head', channel })
+    expect(manager.startSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectPath: '/research', label: 'discord:engage' }))
   })
 
   it('continues an owner DM on the original post and replies to each incoming message with the answer and drafts', async () => {

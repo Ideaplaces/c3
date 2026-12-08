@@ -349,6 +349,13 @@ const startingThreads = new Set<string>()
  * ignored because a thread is not the trigger's channel. One session per thread at
  * a time: a second one could not see the first one's answer.
  */
+/** A Reply on the bot's post in a thread trigger's channel: answered in the thread on that post, as a reply there would be. */
+async function handleThreadOnReply(msg: Message, trigger: BotChannelTrigger, target: Message) {
+  if (!await ensureHomeReplyThread(client, target, msg.channelId, threadNameFor(toLike(target)))) return
+  const thread = await client.channels.fetch(target.id).catch(() => null)
+  if (thread?.isThread()) await handleThreadReply(msg, trigger, thread)
+}
+
 async function handleThreadReply(msg: Message, trigger: BotChannelTrigger, replyTo?: ThreadChannel) {
   const thread = replyTo ?? (msg.channel.isThread() ? msg.channel : null)
   if (!thread) return
@@ -377,14 +384,13 @@ async function startThreadReply(msg: Message, thread: ThreadChannel, trigger: Bo
     .map(asLine)
   const followUp = extractDiscordText(toLike(msg))
   const text = composeThreadText(starter ? asLine(starter) : null, replies, msg.author.username, followUp)
-  const preferHome = canUseHome(msg)
-  const starterText = preferHome && starter?.id === thread.id && starter.author.id === client.user?.id
-    ? extractDiscordText(toLike(starter)) : undefined
+  // A thread trigger's channel has its own reply agent (linkedin-write-reply, superfans): it answers
+  // every reply there, whatever session posted the head (Chip, 2026-12-08).
   console.log(`[Bot] thread reply ${msg.id} in ${trigger.name}/${thread.id} from ${msg.author.username}: ${msg.content.slice(0, 100).replace(/\n/g, ' ')}`)
   // `text` carries the whole thread for a new session; `followUp` is the new message
   // alone, which the server uses to resume the thread's own session when it has one.
   return startSession(msg, {
-    channelId: trigger.channelId, text, subjectId: msg.id, threadId: thread.id, followUp, preferHome, starterText,
+    channelId: trigger.channelId, text, subjectId: msg.id, threadId: thread.id, followUp,
   })
 }
 
@@ -421,7 +427,7 @@ async function onMessageCreate(msg: Message) {
   }
   let route = routeMessage(triggers, incoming, BOT_NAME, OWNER_IDS)
   let target: Message | null = null
-  const targetId = route.kind === 'home-reply' || route.kind === 'home-dm' ? route.targetId : undefined
+  const targetId = route.kind === 'home-reply' || route.kind === 'home-dm' || route.kind === 'thread-on' ? route.targetId : undefined
   if (targetId) {
     if (!extractDiscordText(toLike(msg))) return
     target = await fetchOwnReplyTarget(client, msg, targetId)
@@ -429,6 +435,7 @@ async function onMessageCreate(msg: Message) {
   }
   if (route.kind === 'channel') await handleMessage(msg, 'gateway')
   else if (route.kind === 'thread') await handleThreadReply(msg, route.trigger)
+  else if (route.kind === 'thread-on' && target) await handleThreadOnReply(msg, route.trigger, target)
   else if (route.kind === 'home') await handleHomeThreadReply(msg)
   else if (route.kind === 'home-reply' && target) await handleHomeThreadReply(msg, target)
   else if (route.kind === 'home-dm') {
