@@ -1,0 +1,26 @@
+{
+  "src/app/(app)/login/LoginClient.tsx": {
+    "no-then": 2
+  },
+  "src/app/(app)/sessions/[id]/page.tsx": {
+    "no-then": 2
+  },
+  "src/app/(app)/triggers/page.tsx": {
+    "no-then": 4
+  },
+  "src/app/api/catalog/route.ts": {
+    "no-dash": 1
+  },
+  "src/app/api/webhooks/slack/route.ts": {
+    "no-then": 4
+  },
+  "src/app/layout.tsx": {
+    "no-dash": 2
+  },
+  "src/components/ui/CodeBlock.tsx": {
+    "no-then": 1
+  },
+  "tests/visual/screenshot-sessions.ts": {
+    "no-then": 1
+  }
+}

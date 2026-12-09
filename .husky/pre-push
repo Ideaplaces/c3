@@ -1,3 +1,4 @@
+npm run lint
 echo "[pre-push] Type checking src/..."
 SRC_ERRORS=$(npx tsc --noEmit 2>&1 | grep "^src/" || true)
 if [ -n "$SRC_ERRORS" ]; then

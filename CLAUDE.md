@@ -226,6 +226,10 @@ Three options (configured via .env.local):
 - **Password:** Set `C3_LOGIN_PASSWORD`. Simple password field.
 - **Dev mode:** In development, auto-login with no credentials.
 
+## Bans are code
+
+Every ban lives in `lint/bans.mjs`, its message led by its id with the why and the fix: `.then` chains, dashes between words in strings, ports 3000, 8000 and 8080. Their past is in `lint/baseline.json`, which only shrinks (`npm run lint`, then `npm run lint:baseline` after a sweep). A new comment carries a link to its source and a lint disable carries a reason after ` -- `. This repo is public: triggers, lens configs and env files stay in `~/.c3` and `Ideaplaces/c3-chip`. Check: lint/bans.mjs, scripts/lint.mjs, scripts/ci/comment-gate.mjs, tests/unit/lint/.
+
 ## Tests
 
 ```bash

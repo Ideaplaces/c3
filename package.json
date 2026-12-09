@@ -27,6 +27,9 @@
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:watch": "vitest",
+    "lint": "node scripts/lint.mjs",
+    "lint:baseline": "node scripts/lint.mjs --update-baseline",
+    "lint:comments": "node scripts/ci/comment-gate.mjs",
     "prepare": "husky"
   },
   "dependencies": {
@@ -48,6 +51,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@next/eslint-plugin-next": "^15.5.29",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/diff": "^7.0.0",
     "@types/jsonwebtoken": "^9.0.9",
@@ -55,11 +59,14 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.5.14",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "husky": "^9.1.7",
     "playwright": "^1.59.1",
     "tailwindcss": "^4.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
   },
   "overrides": {

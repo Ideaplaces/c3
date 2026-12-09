@@ -31,11 +31,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Lint (every ban in lint/bans.mjs, baseline only shrinks)
+        env:
+          LINT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
+        run: npm run lint
+      - name: Comment gate (a new comment carries a link, a disable carries a reason)
+        if: github.event_name != 'workflow_dispatch'
+        run: node scripts/ci/comment-gate.mjs "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}..HEAD"
       - run: npx vitest run
       - uses: actions/setup-python@v6
         with:
@@ -44,6 +53,15 @@ jobs:
         run: |
           python -m pip install --quiet pytest
           python -m pytest -q geo/
+      - name: Discord CI status
+        if: always() && !github.event.pull_request.head.repo.fork
+        uses: Ideaplaces/discord-ci-status@v1
+        with:
+          webhook: ${{ secrets.DISCORD_WEBHOOK_DEPLOY }}
+          bot-token: ${{ secrets.DISCORD_BOT_TOKEN }}
+          status: ${{ job.status }}
+          title: c3 tests or lint failed
+          mention: "<@908834861526175844>"
 
   build-and-deploy:
     name: Build and Deploy
