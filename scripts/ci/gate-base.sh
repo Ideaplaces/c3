@@ -4,7 +4,7 @@
 #
 # A pull request compares with its base. A push compares with the head of the last green run of
 # WORKFLOW on BRANCH, so a cancelled run, a push the workflow skipped (paths-ignore) or a force push
-# is still covered by the next run. Never older than the commit that added lint/baseline.json: what
+# is still covered by the next run; with no reachable green run, everything since the gates is judged. Never older than the commit that added lint/baseline.json: what
 # came before the gates is not judged by them. Needs a checkout with fetch-depth 0.
 set -u
 
@@ -18,8 +18,8 @@ else
     base=$(gh run list --workflow "$WORKFLOW" --branch "${BRANCH:-main}" --status success --limit 1 --json headSha --jq '.[0].headSha // empty' 2>/dev/null || true)
   fi
   if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
-    echo "::warning::No green run of ${WORKFLOW:-this workflow} that HEAD descends from; comparing with HEAD^1." >&2
-    base=$(git rev-parse HEAD^1)
+    echo "::warning::No green run of ${WORKFLOW:-this workflow} that HEAD descends from; comparing with the commit that added the gates." >&2
+    base="${landing:-$(git rev-parse HEAD^1)}"
   fi
 fi
 

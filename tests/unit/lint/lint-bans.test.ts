@@ -34,6 +34,7 @@ describe('the bans fire where they apply, each message led by its id', () => {
     expect(await bans('export const cfg = { port: 8080 }\n', 'src/lib/probe.ts')).toEqual(['no-common-port'])
     expect(await bans('export const port = 7300\n', 'src/lib/probe.ts')).toEqual([])
     expect(await bans('export const cfg = { "port": 8080 }\n', 'src/lib/probe.ts')).toEqual(['no-common-port'])
+    expect(await bans('export const SERVER_PORT = 8080\nexport const o = { API_PORT: 8000 }\nexport const devPort = parseInt(process.env.X ?? "3000") || 3000\n', 'src/lib/probe.ts')).toEqual(['no-common-port', 'no-common-port', 'no-common-port', 'no-common-port'])
     expect(await bans('export const reportDelayMs = 3000\nexport const importTimeout = 8000\nexport const o = { transportTimeoutMs: 8000 }\nexport const supportPoll = async () => { await new Promise((r) => setTimeout(r, 3000)) }\n', 'src/lib/probe.ts')).toEqual([])
   })
 
