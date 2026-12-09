@@ -67,6 +67,9 @@ describe('Discord answerable posts', () => {
     vi.resetAllMocks()
     vi.resetModules()
     const dir = mkdtempSync(join(tmpdir(), 'c3-answerable-'))
+    // The bot fills unset variables from ./.env.local, so on a machine that runs C3 the
+    // real one would undo the stubs below.
+    vi.spyOn(process, 'cwd').mockReturnValue(dir)
     vi.stubEnv('C3_CONFIG_DIR', dir)
     vi.stubEnv('C3_DISCORD_THREADS_FILE', join(dir, 'threads.json'))
     vi.stubEnv('CCC_URL', baseUrl)
