@@ -46,7 +46,12 @@ git fetch -q origin && git merge-base --is-ancestor origin/main HEAD || git pull
 npm i --save-exact "@anthropic-ai/claude-agent-sdk@$LATEST" @anthropic-ai/sdk@latest >>"$LOG" 2>&1 || fail "npm install"
 RUNTIME=$(python3 -c "import json;print(json.load(open('node_modules/@anthropic-ai/claude-agent-sdk/manifest.json')).get('version','?'))" 2>/dev/null || echo "?")
 SRC_ERRORS=$(npx tsc --noEmit 2>&1 | grep "^src/" || true); [ -z "$SRC_ERRORS" ] || { echo "$SRC_ERRORS" >>"$LOG"; fail "typecheck"; }
-TESTS=$(npx vitest run 2>&1 | tee -a "$LOG" | grep -E "^\s*Tests " | tail -1 | sed 's/^ *//'); echo "$TESTS" | grep -q "passed" && ! echo "$TESTS" | grep -q "failed" || fail "tests ($TESTS)"
+# The verdict is vitest's exit code; the summary line is only for the log and the post.
+# Colour codes are stripped because vitest 5 colours its output under cron.
+TESTS_OUT=$(NO_COLOR=1 npx vitest run 2>&1); TESTS_STATUS=$?
+printf '%s\n' "$TESTS_OUT" >>"$LOG"
+TESTS=$(printf '%s\n' "$TESTS_OUT" | sed 's/\x1b\[[0-9;]*m//g' | grep -E "^\s*Tests " | tail -1 | sed 's/^ *//')
+[ "$TESTS_STATUS" = 0 ] || fail "tests (vitest exit $TESTS_STATUS: ${TESTS:-no summary})"
 npm run build >>"$LOG" 2>&1 || fail "build"
 
 if [ -n "$(git status --porcelain -- package.json package-lock.json)" ]; then
