@@ -4,6 +4,7 @@ const isDev = process.env.C3_DEV === 'true'
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  eslint: { ignoreDuringBuilds: true },
   headers: isDev ? async () => [{
     source: '/:path*',
     headers: [

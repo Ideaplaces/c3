@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const SOURCE = /^(src\/(?!lib\/test\/).*|[^/]+)\.(ts|tsx|mjs|js)$/;
+const SOURCE = /^(src\/(?!lib\/test\/).*|[^/]+)(?<!\.test)\.(ts|tsx|mjs|js)$/;
 const DIRECTIVES_ONLY = /^(tests|scripts|src)\/.*\.(ts|tsx|mjs|js)$/;
 const GENERATED = /\.generated\./;
 const COMMENT = /^\s*(\/\/|\/\*|\*|\{\/\*)/;

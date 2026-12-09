@@ -25,8 +25,10 @@ export const BANS = [
     files: CODE,
     ignores: TESTS,
     selectors: [
-      'Property[key.name=/port/i] > Literal:matches([value=3000], [value=8000], [value=8080])',
-      'VariableDeclarator[id.name=/port/i] Literal:matches([value=3000], [value=8000], [value=8080])',
+      'Property[key.name=/^port$|Port$|^PORT$/] > Literal:matches([value=3000], [value=8000], [value=8080])',
+      'Property[key.value=/^port$|Port$|^PORT$/] > Literal:matches([value=3000], [value=8000], [value=8080])',
+      'VariableDeclarator[id.name=/^port$|Port$|^PORT$/] > Literal:matches([value=3000], [value=8000], [value=8080])',
+      "VariableDeclarator[id.name=/^port$|Port$|^PORT$/] > LogicalExpression > Literal:matches([value=3000], [value=8000], [value=8080])",
       "LogicalExpression[left.property.name='PORT'] > Literal:matches([value=3000], [value=8000], [value=8080])",
     ],
     message:

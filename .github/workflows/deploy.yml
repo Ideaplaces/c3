@@ -29,6 +29,9 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,13 +41,20 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Gate base (the pull request's base, or the head of the last green run, never older than the gates)
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          WORKFLOW: deploy.yml
+          BRANCH: main
+        run: echo "sha=$(bash scripts/ci/gate-base.sh)" >> "$GITHUB_OUTPUT"
       - name: Lint (every ban in lint/bans.mjs, baseline only shrinks)
         env:
-          LINT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
+          LINT_BASE: ${{ steps.base.outputs.sha }}
         run: npm run lint
       - name: Comment gate (a new comment carries a link, a disable carries a reason)
-        if: github.event_name != 'workflow_dispatch'
-        run: node scripts/ci/comment-gate.mjs "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}..HEAD"
+        run: node scripts/ci/comment-gate.mjs ${{ steps.base.outputs.sha }}..HEAD
       - run: npx vitest run
       - uses: actions/setup-python@v6
         with:
