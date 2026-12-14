@@ -56,6 +56,20 @@
     "surfaces": false
   },
   {
+    "name": "a bold nothing is not an ask",
+    "text": "**Needs from you:** nothing. Merged #1094.",
+    "chipAsks": [],
+    "surfaces": false
+  },
+  {
+    "name": "a bold ask still surfaces",
+    "text": "**Needs from you:** merge #12? I recommend yes.",
+    "chipAsks": [
+      "merge #12? I recommend yes."
+    ],
+    "surfaces": true
+  },
+  {
     "name": "a report with no ask",
     "text": "Merged #1094 and #1095. All green.",
     "chipAsks": [],
