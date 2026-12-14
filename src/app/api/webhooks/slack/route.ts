@@ -16,6 +16,7 @@ import { surfaces } from '@/lib/webhooks/report-asks'
 import { linkHomeThread } from '@/lib/webhooks/home-thread'
 import { handleSlackThreadReply } from '@/lib/webhooks/slack-thread-reply'
 import { extractSessionSummary } from '@/lib/webhooks/thread-session'
+import { joinSlackFooter, SLACK_MESSAGE_CHARS, splitSlackText } from '@/lib/webhooks/slack-message'
 
 /** How much of the agent's report is carried into Discord, split across messages. */
 const DISCORD_REPORT_LIMIT = 6000
@@ -244,6 +245,7 @@ export async function POST(request: Request) {
       }
 
       let slackMessage: string
+      let slackMessages: string[] = []
       if (failure.failed) {
         const reasonText = failure.reason.length > 1500
           ? failure.reason.slice(0, 1500) + '...'
@@ -264,15 +266,11 @@ export async function POST(request: Request) {
           '```',
         ].join('\n')
       } else {
-        const summary = extractSummary(sessionId, reason)
-        const slackSummary = slackifyMarkdown(
-          summary.length > 2500 ? summary.slice(0, 2500) + '...' : summary
-        )
+        const summary = extractSessionSummary(sessionManager.getBufferedEvents(sessionId), reason)
+        const header = `*Agent Investigation Complete* (\`${sessionId.slice(0, 8)}\`)\n\n`
+        const [first = '', ...rest] = splitSlackText(toSlackMarkdown(summary), SLACK_MESSAGE_CHARS - header.length)
+        slackMessages = [`${header}${first}`, ...rest]
         slackMessage = [
-          `*Agent Investigation Complete* (\`${sessionId.slice(0, 8)}\`)`,
-          '',
-          slackSummary,
-          '',
           `*Continue this conversation:*`,
           `Browser: ${baseUrl}/sessions/${sessionId}`,
           `Resume in terminal:`,
@@ -305,31 +303,35 @@ export async function POST(request: Request) {
         `[Slack Webhook] Posting notice: channel=${targetChannel} dm=${asDm}` +
         ` thread_ts=${targetThreadTs ?? 'none'} failed=${failure.failed}`,
       )
-      fetch('https://slack.com/api/chat.postMessage', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${slackBotToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          channel: targetChannel,
-          ...(targetThreadTs ? { thread_ts: targetThreadTs, reply_broadcast: false } : {}),
-          text: slackMessage,
-          unfurl_links: false,
-        }),
-      })
-        .then(res => res.json())
-        .then((data: Record<string, unknown>) => {
+      const posts = joinSlackFooter(slackMessages, slackMessage)
+      for (const [index, text] of posts.entries()) {
+        try {
+          const res = await fetch('https://slack.com/api/chat.postMessage', {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${slackBotToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              channel: targetChannel,
+              ...(targetThreadTs ? { thread_ts: targetThreadTs, reply_broadcast: false } : {}),
+              text,
+              unfurl_links: false,
+            }),
+          })
+          const data = await res.json() as Record<string, unknown>
           if (data.ok) {
-            console.log(`[Slack Webhook] Posted notice for session ${sessionId} (channel=${targetChannel}, dm=${asDm}, failed=${failure.failed})`)
+            console.log(`[Slack Webhook] Posted notice ${index + 1}/${posts.length} for session ${sessionId} (channel=${targetChannel}, dm=${asDm}, failed=${failure.failed})`)
           } else {
             console.error(
               `[Slack Webhook] Slack post failed: ${data.error} channel=${targetChannel} dm=${asDm}` +
               ` trigger=${trigger.name} token_prefix=${slackBotToken?.slice(0, 12)}...`,
             )
           }
-        })
-        .catch(err => console.error(`[Slack Webhook] Slack post error:`, err))
+        } catch (err) {
+          console.error(`[Slack Webhook] Slack post error:`, err)
+        }
+      }
     }
 
     sessionManager.on('session_ended', onSessionEnded)
@@ -364,7 +366,11 @@ async function getSlackPermalink(
   }
 }
 
-function extractSummary(sessionId: string, reason: string, maxChars = 3000): string {
-  return extractSessionSummary(sessionManager.getBufferedEvents(sessionId), reason, maxChars)
+function toSlackMarkdown(markdown: string): string {
+  try {
+    return slackifyMarkdown(markdown)
+  } catch (err) {
+    if (!(err instanceof URIError)) throw err
+    return markdown
+  }
 }
-

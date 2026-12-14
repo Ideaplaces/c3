@@ -12,7 +12,7 @@
     "no-dash": 1
   },
   "src/app/api/webhooks/slack/route.ts": {
-    "no-then": 4
+    "no-then": 2
   },
   "src/app/layout.tsx": {
     "no-dash": 2

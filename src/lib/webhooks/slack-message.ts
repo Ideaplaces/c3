@@ -130,3 +130,41 @@ export async function getSlackReportPermalink(token: string, channelId: string, 
   if (!permalink) throw new SlackApiError('slack_missing_permalink')
   return permalink
 }
+
+export const SLACK_MESSAGE_CHARS = 3500
+
+export function splitSlackText(text: string, limit = SLACK_MESSAGE_CHARS): string[] {
+  const parts: string[] = []
+  let current = ''
+  const pushPiece = (piece: string) => {
+    for (let start = 0; start < piece.length; start += limit) parts.push(piece.slice(start, start + limit))
+  }
+  for (const block of text.split(/(?<=\n)/)) {
+    if (current.length + block.length <= limit) {
+      current += block
+      continue
+    }
+    if (current) parts.push(current)
+    current = ''
+    if (block.length <= limit) current = block
+    else pushPiece(block)
+  }
+  if (current) parts.push(current)
+  return balanceFences(parts.map(part => part.replace(/^\n+|\n+$/g, '')).filter(part => part.trim()))
+}
+
+function balanceFences(parts: string[]): string[] {
+  let open = false
+  return parts.map(part => {
+    const text = open ? `\`\`\`\n${part}` : part
+    open = (text.match(/```/g)?.length ?? 0) % 2 === 1
+    return open ? `${text}\n\`\`\`` : text
+  })
+}
+
+export function joinSlackFooter(messages: string[], footer: string, limit = SLACK_MESSAGE_CHARS): string[] {
+  const last = messages.at(-1)
+  if (last === undefined) return [footer]
+  if (last.length + footer.length + 2 > limit) return [...messages, footer]
+  return [...messages.slice(0, -1), `${last}\n\n${footer}`]
+}
