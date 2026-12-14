@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { chipAsks, runFailed } from './report-asks'
+import { surfaces } from './report-asks'
 
 /**
  * Which Claude session a Discord or Slack thread belongs to. A thread is one
@@ -232,8 +232,8 @@ export function followUpPrompt(author: string, message: string, platform: 'Disco
  * Archive quiet reports in webhook threads. Asks, failed runs, and threads
  * that a person started stay open. A reply in an archived thread reopens it.
  */
-export function shouldArchiveThread(opts: { webhookTrigger: boolean; failed: boolean; summary: string }): boolean {
-  return opts.webhookTrigger && !opts.failed && chipAsks(opts.summary).length === 0 && !runFailed(opts.summary)
+export function shouldArchiveThread(opts: { automatic: boolean; failed: boolean; summary: string }): boolean {
+  return opts.automatic && !opts.failed && !surfaces(opts.summary)
 }
 
 /** Archiving is tidying: a failure is logged and never thrown, the report has already landed. */

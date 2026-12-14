@@ -16,6 +16,7 @@ export interface PendingSession {
 interface Completion extends SessionResultLike {
   messageId: string
   replied?: boolean
+  suppressed?: boolean
   nonce?: string
   drafts?: DiscordDraft[]
   archiveAfterReply?: boolean
@@ -31,7 +32,7 @@ export async function completeSession(
   if (!pending || pending.completing) return
   pending.completing = true
   try {
-    if (!data.replied || data.drafts?.length) await postCompletion(client, pending, data, baseUrl)
+    if (!data.suppressed && (!data.replied || data.drafts?.length)) await postCompletion(client, pending, data, baseUrl)
     pendingSessions.delete(pendingKey)
   } finally {
     pending.completing = false

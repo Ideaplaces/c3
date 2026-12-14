@@ -281,6 +281,7 @@ async function startSession(msg: Message, options: {
         directMessage,
         starterText,
         starterAuthorIsBot: starterText === undefined ? undefined : true,
+        authorIsBot: msg.author.bot || Boolean(msg.webhookId),
         originReply,
         callbackUrl: `http://localhost:${BOT_PORT}/callback`,
       }),

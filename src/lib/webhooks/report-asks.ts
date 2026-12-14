@@ -49,3 +49,15 @@ export function runFailed(text: string): string | null {
   }
   return null
 }
+
+const ANY_ASK = /^needs\b(?!\s+nothing)[^:\n]{0,40}:\s*(?!(?:nothing\b|none\b(?!\s+of\b)|n\/?a\b))\S/i
+const BARE_ASK = /^needs\b(?!\s+nothing)[^:\n]{0,40}:\s*$/i
+const RUN_FAILED = /^run failed\b/i
+
+export function surfaces(text: string): boolean {
+  const lines = text.split('\n')
+    .map(line => line.trim().replace(LIST_MARKER, '').trim().replace(/^[*_# ]+|[*_# ]+$/g, ''))
+    .filter(Boolean)
+  return lines.some((line, i) => ANY_ASK.test(line) || RUN_FAILED.test(line) ||
+    (BARE_ASK.test(line) && i + 1 < lines.length && !/^(?:nothing|none|session:)/i.test(lines[i + 1])))
+}

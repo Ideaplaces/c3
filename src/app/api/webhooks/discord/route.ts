@@ -7,6 +7,7 @@ import { recordSkippedRun } from '@/lib/usage'
 import { nonceFor, postDiscordMessage } from '@/lib/webhooks/discord-mirror'
 import { archiveThread, directMessageConversation, sessionForThread, shouldArchiveThread } from '@/lib/webhooks/discord-threads'
 import { detectSessionFailure } from '@/lib/webhooks/failure-detector'
+import { surfaces } from '@/lib/webhooks/report-asks'
 import { handleHomeReply } from '@/lib/webhooks/home-thread'
 import { extractSessionSummary, resumeOrStart, withThreadLock } from '@/lib/webhooks/thread-session'
 
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
   const body = await request.json()
   const {
     channelId, message, author, messageId, threadId, threadCreated, followUp,
-    homeThread, preferHome, directMessage, originReply, callbackUrl, starterText, starterAuthorIsBot,
+    homeThread, preferHome, directMessage, originReply, callbackUrl, starterText, starterAuthorIsBot, authorIsBot,
   } = body as {
     channelId?: string; message?: string; author?: string; messageId?: string; threadId?: string; threadCreated?: boolean
     callbackUrl?: string
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
     directMessage?: { targetId?: string }
     starterText?: string
     starterAuthorIsBot?: boolean
+    authorIsBot?: boolean
     /** The reply's own thread when a trigger is configured directly on it. */
     originReply?: { threadId: string; parentChannelId?: string | null; messageId: string; text: string }
   }
@@ -62,7 +64,7 @@ export async function POST(request: Request) {
         directMessage: true,
         onEnded: (sessionId, reason, projectPath, notice) => postSessionResult({
           sessionId, reason, projectPath, channelId, messageId, callbackUrl, token, notice,
-          directMessage: true, webhookTrigger: false,
+          directMessage: true, automatic: false,
         }),
       })
       return handled ?? Response.json({ status: 'ignored' })
@@ -83,7 +85,7 @@ export async function POST(request: Request) {
       starterText: homeThread === true || preferConfiguredHome ? botStarter : undefined,
       onEnded: (sessionId, reason, projectPath, notice) => postSessionResult({
         sessionId, reason, projectPath, channelId, threadId: replyThreadId, messageId: replyMessageId, callbackUrl,
-        token, notice, webhookTrigger: false,
+        token, notice, automatic: false,
       }),
     })
     if (handled) return handled
@@ -135,12 +137,13 @@ export async function POST(request: Request) {
       return Response.json({ trigger: trigger.name, status, sessionId }, { status: 409 })
     }
 
+    const automatic = !reply && (authorIsBot === true || (Boolean(trigger.webhookId) && !trigger.mention))
     const onSessionEnded = async (sid: string, reason: string) => {
       if (sid !== sessionId) return
       sessionManager.removeListener('session_ended', onSessionEnded)
       await postSessionResult({
         sessionId, reason, projectPath: trigger.projectPath, channelId, threadId, messageId, callbackUrl, token,
-        webhookTrigger: Boolean(trigger.webhookId),
+        automatic,
       })
     }
     sessionManager.on('session_ended', onSessionEnded)
@@ -161,9 +164,9 @@ async function postSessionResult(options: {
   token?: string
   directMessage?: boolean
   notice?: string
-  webhookTrigger: boolean
+  automatic: boolean
 }): Promise<void> {
-  const { sessionId, reason, projectPath, channelId, threadId, messageId, callbackUrl, token, directMessage, notice, webhookTrigger } = options
+  const { sessionId, reason, projectPath, channelId, threadId, messageId, callbackUrl, token, directMessage, notice, automatic } = options
   console.log(`[Webhook] Session ${sessionId} ended (${reason})`)
   try {
     const events = sessionManager.getRunEvents(sessionId)
@@ -184,9 +187,13 @@ async function postSessionResult(options: {
     const pendingDrafts = drafts.map(({ content, index }) => ({
       content, nonce: nonceFor(`${sessionId}:${messageId ?? threadId}:draft:${index}`),
     }))
-    const archive = threadId && shouldArchiveThread({ webhookTrigger, failed: failure.failed, summary })
+    const archive = threadId && shouldArchiveThread({ automatic, failed: failure.failed, summary })
+    const suppressed = automatic && !failure.failed && !drafts.length && !surfaces(summary)
     let replied = false
-    if (token && (threadId || messageId)) {
+    if (suppressed) {
+      console.log(`[Webhook] Session ${sessionId} needs nobody, no Discord reply (the session is the record)`)
+      if (token && archive) await archiveThread(token, threadId)
+    } else if (token && (threadId || messageId)) {
       const destination = threadId ?? channelId
       const replyTo = threadId ? undefined : messageId
       const baseUrl = process.env.C3_BASE_URL || 'http://localhost:8347'
@@ -214,7 +221,7 @@ async function postSessionResult(options: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...result, replied, nonce, messageId,
+          ...result, replied, nonce, messageId, ...(suppressed ? { suppressed: true } : {}),
           ...(pendingDrafts.length ? { drafts: pendingDrafts, archiveAfterReply: Boolean(archive) } : {}),
         }),
       }

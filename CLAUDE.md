@@ -189,8 +189,16 @@ The agent can wrap text intended for copying in `<draft>…</draft>`. For
 successful runs, C3 posts each nonempty trimmed draft of at most 2,000
 characters as its own message. Draft tags in code remain literal. The answer
 flags oversized drafts, which can be read in full in the session.
-Quiet webhook reports without an ask for Chip are archived after delivery.
-Failed runs and reports that ask Chip stay open.
+A run a person started (Chip or Luca wrote in Discord, or replied in the
+thread) always gets its answer: they asked. A run started automatically (a
+webhook, bot or alert post) gets a reply only when the report asks someone
+(`Needs from you:`, `Needs Luca:`), says `Run failed:`, carries a draft, or the
+session failed; otherwise nothing is posted, its thread is archived, and the
+session is the record (Chip, 2026-12-14: "only post to me if there is anything
+that I have to do"). The gate is `surfaces()` in
+`src/lib/webhooks/report-asks.ts`, the same grammar as the shared Discord
+poster. The bot is told `suppressed: true` in the completion callback so it
+does not post the report itself.
 
 ### A second Discord bot identity for a server the default bot is not in
 

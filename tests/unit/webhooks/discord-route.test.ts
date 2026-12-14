@@ -651,10 +651,42 @@ describe('discord webhook: a thread whose run needs nothing from Chip is archive
     return calls.filter(c => c.method === 'PATCH')
   }
 
-  it('archives the thread after a quiet report with the inbox retired', async () => {
+  it('posts nothing for a quiet report of a run a webhook started, and archives its thread', async () => {
     const patches = await finish('completed', 'Flaky test, fix PR opened with auto-merge.')
     expect(patches).toEqual([{ url: 'https://discord.com/api/v10/channels/T1', method: 'PATCH', body: JSON.stringify({ archived: true }) }])
-    expect(calls.map(c => c.method)).toEqual(['POST', 'PATCH'])
+    expect(calls.map(c => c.method)).toEqual(['PATCH'])
+  })
+
+  it('posts nothing for a quiet report of a run a bot post started, on a trigger with no pinned webhook', async () => {
+    getChannelTrigger.mockReturnValue(fan)
+    await finish('completed', 'All green.', { authorIsBot: true })
+    expect(calls.filter(c => c.method === 'POST')).toEqual([])
+  })
+
+  it('posts the report of an automatic run when it asks Luca', async () => {
+    await finish('completed', 'CI is red on main.\nNeeds Luca: rerun the e2e shard?')
+    expect(calls.map(c => c.method)).toEqual(['POST'])
+    expect(JSON.parse(calls[0].body).content).toContain('Needs Luca: rerun the e2e shard?')
+  })
+
+  it('answers a person who replied in the thread of an automatic run, even when the answer asks nothing', async () => {
+    await finish('completed', 'It failed on a flaky selector.', { followUp: 'why did it fail?', author: 'chip' })
+    expect(calls.map(c => c.method)).toEqual(['POST'])
+  })
+
+  it('tells the bot the quiet report was held back, so it does not post it itself', async () => {
+    const callbacks: unknown[] = []
+    const inner = globalThis.fetch
+    globalThis.fetch = vi.fn(async (u: unknown, init?: { method?: string; body?: string }) => {
+      if (String(u).startsWith('http://bot')) {
+        callbacks.push(JSON.parse(String(init?.body)))
+        return new Response('{}')
+      }
+      return inner(u as string, init as RequestInit)
+    }) as typeof fetch
+    await finish('completed', 'All green.', { callbackUrl: 'http://bot/callback' })
+    expect(callbacks).toEqual([expect.objectContaining({ replied: false, suppressed: true })])
+    expect(calls.filter(c => c.method === 'POST')).toEqual([])
   })
 
   it('keeps the thread open when the report asks Chip', async () => {
@@ -674,13 +706,14 @@ describe('discord webhook: a thread whose run needs nothing from Chip is archive
 
   it('keeps the thread open when the report post to Discord fails', async () => {
     postStatus = 403
-    expect(await finish('completed', 'Quiet report.')).toEqual([])
+    expect(await finish('completed', 'Needs from you: merge #12?')).toEqual([])
     expect(calls.map(c => c.method)).toEqual(['POST'])
   })
 
-  it('keeps a thread a person started open: their answer is for them', async () => {
+  it('keeps a thread a person started open and answers them: they asked', async () => {
     getChannelTrigger.mockReturnValue(fan)
     expect(await finish('completed', 'Last month: 31 calls.')).toEqual([])
+    expect(calls.map(c => c.method)).toEqual(['POST'])
   })
 
   it('keeps the thread open when the archive call fails, after logging it', async () => {
