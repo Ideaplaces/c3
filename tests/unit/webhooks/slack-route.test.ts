@@ -94,6 +94,28 @@ describe('Slack alert webhook: Discord gets the investigation only when someone 
     expect(JSON.parse(discordPosts()[0].body).content).toContain('Agent session failed')
   })
 
+  it('posts a run whose SDK result is an error, even with partial text', async () => {
+    const res = await alert()
+    const { sessionId } = await res.json()
+    manager.getBufferedEvents.mockReturnValue([
+      { message: { type: 'assistant', message: { content: 'Looked at the queue, still digging.' } } },
+      { message: { type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns'] } },
+    ])
+    await Promise.all(events.listeners('session_ended').map(listener => listener(sessionId, 'completed')))
+    expect(discordPosts()).toHaveLength(1)
+    expect(JSON.parse(discordPosts()[0].body).content).toContain('error_max_turns')
+  })
+
+  it('posts a long investigation whose ask comes after the Discord cut', async () => {
+    await finish(`${'Detail line. '.repeat(600)}\nNeeds from you: restart the worker?`)
+    expect(discordPosts().length).toBeGreaterThan(0)
+  })
+
+  it('posts nothing for a bold nothing', async () => {
+    await finish('Queue drained.\n**Needs from you:** nothing.')
+    expect(discordPosts()).toEqual([])
+  })
+
   it('a mirror-only trigger copies nothing to Discord and starts no session', async () => {
     getSlackTrigger.mockReturnValue({ ...eliAlerts, mirrorOnly: true })
     const res = await alert()

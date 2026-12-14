@@ -159,11 +159,10 @@ export async function POST(request: Request) {
 
       const events = sessionManager.getBufferedEvents(sessionId)
       const failure = detectSessionFailure(events, reason)
-      const body = failure.failed
-        ? failure.reason
-        : extractSummary(sessionId, reason, DISCORD_REPORT_LIMIT)
+      const report = failure.failed ? failure.reason : extractSessionSummary(events, reason)
+      const body = report.slice(0, DISCORD_REPORT_LIMIT)
 
-      if (!failure.failed && !surfaces(body)) {
+      if (!failure.failed && !surfaces(report)) {
         console.log(`[Slack Webhook] Session ${sessionId} needs nobody, no Discord post (the session is the record)`)
         return
       }
