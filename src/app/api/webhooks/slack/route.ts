@@ -11,11 +11,8 @@ import {
   openDirectMessageChannel,
   resolveNotificationDestination,
 } from '@/lib/webhooks/notification-destination'
-import {
-  formatAlertMirror,
-  formatInvestigationReply,
-  postDiscordChunked,
-} from '@/lib/webhooks/discord-mirror'
+import { formatInvestigationReply, postDiscordChunked } from '@/lib/webhooks/discord-mirror'
+import { surfaces } from '@/lib/webhooks/report-asks'
 import { linkHomeThread } from '@/lib/webhooks/home-thread'
 import { handleSlackThreadReply } from '@/lib/webhooks/slack-thread-reply'
 import { extractSessionSummary } from '@/lib/webhooks/thread-session'
@@ -60,43 +57,9 @@ export async function POST(request: Request) {
   const discordChannelId = trigger.discordChannelId
   const mirrorToDiscord = Boolean(discordChannelId && discordBotToken)
 
-  const slackPermalink =
-    mirrorToDiscord && slackBotToken && messageTs
-      ? await getSlackPermalink(slackBotToken, channelId, messageTs)
-      : undefined
-
-  // Mirror-only channels carry status, not errors: build results, budget
-  // thresholds, weekly reports. Copy the message to Discord so it is visible
-  // there with everything else, and start no session.
   if (trigger.mirrorOnly) {
-    if (!mirrorToDiscord) {
-      console.error(
-        `[Slack Webhook] Trigger "${trigger.name}" is mirrorOnly but has no reachable` +
-        ` Discord channel (discordChannelId=${discordChannelId ?? 'unset'},` +
-        ` DISCORD_BOT_TOKEN=${discordBotToken ? 'set' : 'unset'})`,
-      )
-      return Response.json({ error: 'mirrorOnly trigger has no Discord channel' }, { status: 500 })
-    }
-    const id = await postDiscordChunked(
-      discordBotToken as string,
-      discordChannelId as string,
-      formatAlertMirror({
-        channelName: channelName || trigger.name,
-        author: author || 'unknown',
-        message,
-        permalink: slackPermalink,
-      }),
-    )
-    if (!id) {
-      // No session and no Discord post means the message is nowhere. Fail loudly
-      // so the poller leaves it unmarked and the error is visible in the log.
-      console.error(`[Slack Webhook] Mirror-only post failed for ${trigger.name}`)
-      return Response.json({ error: 'Discord mirror failed' }, { status: 502 })
-    }
-    console.log(
-      `[Slack Webhook] Mirrored ${trigger.name} to Discord ${discordChannelId} (${id}), no session`,
-    )
-    return Response.json({ mirrored: true, trigger: trigger.name, status: 'mirrored' })
+    console.log(`[Slack Webhook] ${trigger.name} is mirror-only: Slack holds the message, nothing posted`)
+    return Response.json({ mirrored: false, trigger: trigger.name, status: 'not-mirrored' })
   }
 
   // Generate the session ID up front so we can interpolate it into the prompt.
@@ -124,36 +87,6 @@ export async function POST(request: Request) {
     replyInThread,
     notifyUserId: trigger.notifyUserId,
   })
-
-  // Discord mirror. When the trigger names a Discord channel, the alert is
-  // copied there before the session starts (so the channel shows the alert and
-  // "investigating" immediately) and the findings come back as an inline reply
-  // to that copy. Nothing is written to the shared Slack channel at all.
-  let mirrorMessageId: string | null = null
-  if (mirrorToDiscord) {
-    mirrorMessageId = await postDiscordChunked(
-      discordBotToken as string,
-      discordChannelId as string,
-      formatAlertMirror({
-        channelName: channelName || trigger.name,
-        author: author || 'unknown',
-        message,
-        sessionId,
-        sessionUrl,
-        permalink: slackPermalink,
-      }),
-    )
-    if (mirrorMessageId) {
-      console.log(
-        `[Slack Webhook] Mirrored ${trigger.name} alert to Discord ${discordChannelId} (${mirrorMessageId})`,
-      )
-    } else {
-      console.error(
-        `[Slack Webhook] Discord mirror failed for ${trigger.name};` +
-        ` the report will be posted unthreaded or fall back to Slack DM`,
-      )
-    }
-  }
 
   if (trigger.precheck) {
     const check = await runPrecheck(trigger.precheck, trigger.projectPath, {
@@ -230,20 +163,27 @@ export async function POST(request: Request) {
         ? failure.reason
         : extractSummary(sessionId, reason, DISCORD_REPORT_LIMIT)
 
-      const content = formatInvestigationReply({
-        failed: failure.failed,
-        body,
-        sessionId,
-        sessionUrl,
-        resumeCommand,
-      })
+      if (!failure.failed && !surfaces(body)) {
+        console.log(`[Slack Webhook] Session ${sessionId} needs nobody, no Discord post (the session is the record)`)
+        return
+      }
 
       try {
+        const permalink = slackBotToken && messageTs
+          ? await getSlackPermalink(slackBotToken, channelId, messageTs)
+          : undefined
+        const content = formatInvestigationReply({
+          failed: failure.failed,
+          body,
+          sessionId,
+          sessionUrl,
+          resumeCommand,
+          alert: { channelName: channelName || trigger.name, permalink },
+        })
         const posted = await postDiscordChunked(
           discordBotToken as string,
           discordChannelId as string,
           content,
-          mirrorMessageId ?? undefined,
         )
         if (posted) {
           console.log(

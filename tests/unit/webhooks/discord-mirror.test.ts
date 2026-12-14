@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   DISCORD_CONTENT_LIMIT,
   chunkDiscordContent,
-  formatAlertMirror,
   formatInvestigationReply,
   isRetryableDiscordStatus,
   postDiscordChunked,
@@ -56,43 +55,6 @@ describe('chunkDiscordContent', () => {
   })
 })
 
-describe('formatAlertMirror', () => {
-  const base = {
-    channelName: 'alerts-backend-production',
-    author: 'alert-summarizer',
-    message: '500 on DELETE /users/current, 12 events',
-    sessionId: 'abcdef12-3456-7890-abcd-ef1234567890',
-    sessionUrl: 'https://c3.example.com/sessions/abcdef12',
-  }
-
-  it('carries the channel, the alert body, and a live session link', () => {
-    const out = formatAlertMirror(base)
-    expect(out).toContain('#alerts-backend-production')
-    expect(out).toContain('500 on DELETE /users/current, 12 events')
-    expect(out).toContain('abcdef12')
-    expect(out).toContain('https://c3.example.com/sessions/abcdef12')
-  })
-
-  it('includes the Slack permalink when one is known', () => {
-    const out = formatAlertMirror({ ...base, permalink: 'https://slack.com/archives/C1/p1' })
-    expect(out).toContain('https://slack.com/archives/C1/p1')
-  })
-
-  it('omits the permalink line when there is none', () => {
-    expect(formatAlertMirror(base)).not.toContain('slack.com')
-  })
-
-  it('promises no investigation on a mirror-only channel', () => {
-    const { sessionId, sessionUrl, ...mirrorOnly } = base
-    const out = formatAlertMirror(mirrorOnly)
-    expect(out).toContain('#alerts-backend-production')
-    expect(out).toContain('500 on DELETE /users/current, 12 events')
-    expect(out).not.toContain('Investigating')
-    expect(out).not.toContain(sessionUrl)
-    expect(out).not.toContain(sessionId.slice(0, 8))
-  })
-})
-
 describe('formatInvestigationReply', () => {
   const base = {
     body: 'Root cause: missing null check in users.service.ts:88',
@@ -114,6 +76,13 @@ describe('formatInvestigationReply', () => {
     expect(out).toContain('Agent session failed')
     expect(out).toContain('exited after 0 turns')
     expect(out).toContain('claude --resume abcdef12')
+  })
+
+  it('names the Slack alert it is about at the top, with its link', () => {
+    const out = formatInvestigationReply({
+      ...base, failed: false, alert: { channelName: 'alerts-backend-production', permalink: 'https://slack.com/archives/C1/p1' },
+    })
+    expect(out.split('\n')[0]).toBe('**#alerts-backend-production** · <https://slack.com/archives/C1/p1>')
   })
 })
 

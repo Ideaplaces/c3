@@ -143,31 +143,6 @@ function dropSlackArtifacts(text: string): string {
   return out.join('\n').trim()
 }
 
-export interface MirrorHeaderOptions {
-  channelName: string
-  author: string
-  message: string
-  permalink?: string
-  /** Omitted on a mirror-only channel, where no session runs. */
-  sessionId?: string
-  sessionUrl?: string
-}
-
-/**
- * The copy of the Slack alert that lands in Discord. It carries a live session
- * link when an investigation is starting, and nothing when the channel is
- * mirror-only, so the message never promises an answer that is not coming.
- */
-export function formatAlertMirror(opts: MirrorHeaderOptions): string {
-  const lines = [`**#${opts.channelName}** · ${opts.author}`]
-  if (opts.permalink) lines.push(`<${opts.permalink}>`)
-  lines.push('', slackMarkdownToDiscord(opts.message))
-  if (opts.sessionId && opts.sessionUrl) {
-    lines.push('', `_Investigating…_ \`${opts.sessionId.slice(0, 8)}\` · <${opts.sessionUrl}>`)
-  }
-  return lines.join('\n')
-}
-
 export interface InvestigationReplyOptions {
   failed: boolean
   /** The agent's report, or the failure reason when `failed` is true. */
@@ -175,16 +150,21 @@ export interface InvestigationReplyOptions {
   sessionId: string
   sessionUrl: string
   resumeCommand: string
+  alert?: { channelName: string; permalink?: string }
 }
 
-/** The agent's answer, posted as an inline reply to the mirrored alert. */
 export function formatInvestigationReply(opts: InvestigationReplyOptions): string {
   const short = opts.sessionId.slice(0, 8)
   const head = opts.failed
     ? [`⚠️ **Agent session failed** (\`${short}\`)`, '', `**Reason:** ${opts.body.trim()}`]
     : [`**Investigation complete** (\`${short}\`)`, '', opts.body.trim()]
 
+  const source = opts.alert
+    ? [[`**#${opts.alert.channelName}**`, ...(opts.alert.permalink ? [`<${opts.alert.permalink}>`] : [])].join(' · '), '']
+    : []
+
   return [
+    ...source,
     ...head,
     '',
     `Session: <${opts.sessionUrl}>`,

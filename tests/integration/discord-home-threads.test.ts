@@ -148,26 +148,27 @@ describe('Discord home report and reply flow', () => {
     expect(delivery).toHaveLength(1)
   })
 
-  it('links a Slack investigation report by its own Discord message ID', async () => {
+  it('links a Slack investigation report that asks Chip by its own Discord message ID, with no alert copy before it', async () => {
     const sent: { content: string; message_reference?: { message_id: string } }[] = []
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
       const req = new Request(input, init)
       expect(req.url).toBe('https://discord.com/api/v10/channels/alerts-home/messages')
       sent.push(await req.json())
-      return Response.json({ id: sent.length === 1 ? 'alert-message' : 'investigation-report' })
+      return Response.json({ id: 'investigation-report' })
     }))
     manager.getActiveSession.mockReturnValue(undefined)
     getSession.mockReturnValue(undefined)
-    manager.getBufferedEvents.mockReturnValue([{ message: { type: 'assistant', message: { content: 'The queue recovered.' } } }])
+    manager.getBufferedEvents.mockReturnValue([{ message: { type: 'assistant', message: { content: 'The queue is stuck.\nNeeds from you: restart it?' } } }])
 
     const response = await postSlackAlert(request('slack', { channelId: 'slack-channel', message: 'Queue stalled' }))
     expect(response.status).toBe(200)
+    expect(sent).toHaveLength(0)
     const { sessionId } = await response.json()
     await Promise.all(events.listeners('session_ended').map(listener => listener(sessionId, 'completed')))
 
-    expect(sent).toHaveLength(2)
-    expect(sent[1]).toMatchObject({ content: expect.stringContaining('The queue recovered.'), message_reference: { message_id: 'alert-message' } })
-    expect(sessionForThread('alert-message')).toBeNull()
+    expect(sent).toHaveLength(1)
+    expect(sent[0].content).toContain('Needs from you: restart it?')
+    expect(sent[0].message_reference).toBeUndefined()
     expect(sessionForThread('investigation-report')).toMatchObject({ sessionId, trigger: 'slack:alerts' })
   })
 
