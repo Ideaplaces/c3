@@ -255,7 +255,6 @@ export interface WebhookResult {
   error?: string
 }
 
-/** What c3 did with a forwarded message: a mirror-only trigger posts nothing on purpose (Chip, 2026-12-14). */
 export function webhookOutcome(result: WebhookResult): { handled: string } | { failureReason: string } {
   if (result.sessionId) return { handled: `session ${result.sessionId}` }
   if (result.mirrored) return { handled: 'mirrored to Discord' }
