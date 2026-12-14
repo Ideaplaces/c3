@@ -5,7 +5,7 @@ import type { SlackTrigger } from './src/lib/triggers/config.js'
 import { resolveSlackToken } from './src/lib/webhooks/resolve-slack-token.js'
 import { forwardToC3, getMessageAuthor, hasBeenProcessed, markAsProcessed, slackConversationPage } from './src/lib/slack-poller/client.js'
 import { pollSlackThreads } from './src/lib/slack-poller/threads.js'
-import { authorAllowed, filterCandidates, shouldProcessMessage, extractFullText, isProcessed, markProcessed } from './src/lib/slack-poller/logic.js'
+import { authorAllowed, filterCandidates, shouldProcessMessage, extractFullText, isProcessed, markProcessed, webhookOutcome, type WebhookResult } from './src/lib/slack-poller/logic.js'
 
 function loadLocalEnv() {
   try {
@@ -193,18 +193,9 @@ export async function pollChannel(trigger: SlackTrigger, state: PollerState, per
       if (!webhookRes.ok) {
         failureReason = `HTTP ${webhookRes.status} ${webhookRes.statusText}`
       } else {
-        const result = await webhookRes.json() as {
-          sessionId?: string
-          mirrored?: boolean
-          error?: string
-        }
-        if (result.sessionId) {
-          handled = `session ${result.sessionId}`
-        } else if (result.mirrored) {
-          handled = 'mirrored to Discord'
-        } else {
-          failureReason = `c3 neither started a session nor mirrored (error: ${result.error || 'unknown'})`
-        }
+        const outcome = webhookOutcome(await webhookRes.json() as WebhookResult)
+        if ('handled' in outcome) handled = outcome.handled
+        else failureReason = outcome.failureReason
       }
     } catch (err) {
       failureReason = err instanceof Error ? err.message : String(err)

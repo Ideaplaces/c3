@@ -10,6 +10,7 @@ import {
   repliesToForward,
   threadsWithNewReplies,
   isProcessed,
+  webhookOutcome,
   markProcessed,
   COOLDOWN_MS,
   MAX_PROCESSED_HISTORY,
@@ -594,5 +595,18 @@ describe('extractFullText', () => {
     expect(result).toContain('Suggested action')
     // Should NOT be truncated
     expect(result).not.toContain('bein...')
+  })
+})
+
+describe('webhookOutcome: what c3 did with a forwarded Slack message', () => {
+  it('a started session is handled', () => {
+    expect(webhookOutcome({ sessionId: 'S1' })).toEqual({ handled: 'session S1' })
+  })
+  it('a mirror-only trigger that posts nothing on purpose is handled, not a failure', () => {
+    expect(webhookOutcome({ mirrored: false, status: 'not-mirrored', trigger: 'alerts-billing-eli' }))
+      .toEqual({ handled: 'mirror-only alerts-billing-eli, nothing posted' })
+  })
+  it('anything else is a failure with its error', () => {
+    expect(webhookOutcome({ error: 'boom' })).toEqual({ failureReason: 'c3 neither started a session nor mirrored (error: boom)' })
   })
 })

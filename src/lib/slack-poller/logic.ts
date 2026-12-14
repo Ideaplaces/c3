@@ -246,3 +246,19 @@ export function shouldProcessMessage(
 
   return { process: true }
 }
+
+export interface WebhookResult {
+  sessionId?: string
+  mirrored?: boolean
+  status?: string
+  trigger?: string
+  error?: string
+}
+
+/** What c3 did with a forwarded message: a mirror-only trigger posts nothing on purpose (Chip, 2026-12-14). */
+export function webhookOutcome(result: WebhookResult): { handled: string } | { failureReason: string } {
+  if (result.sessionId) return { handled: `session ${result.sessionId}` }
+  if (result.mirrored) return { handled: 'mirrored to Discord' }
+  if (result.status === 'not-mirrored') return { handled: `mirror-only ${result.trigger ?? 'trigger'}, nothing posted` }
+  return { failureReason: `c3 neither started a session nor mirrored (error: ${result.error || 'unknown'})` }
+}
