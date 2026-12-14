@@ -96,4 +96,31 @@ describe('detectSessionFailure', () => {
     expect(result.failed).toBe(true)
     expect(result.reason).toContain('rate_limit')
   })
+
+  it('flags a run whose SDK result is an error even after it wrote some text', () => {
+    const events = [
+      assistantText('Partial report so far.'),
+      ev({ type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Reached maximum number of turns (40)'] }),
+    ]
+    const result = detectSessionFailure(events, 'completed')
+    expect(result.failed).toBe(true)
+    expect(result.reason).toBe('error_max_turns: Reached maximum number of turns (40)')
+  })
+
+  it('flags a success result that carries is_error', () => {
+    const events = [
+      assistantText('Partial report so far.'),
+      ev({ type: 'result', subtype: 'success', is_error: true, result: 'Invalid API key' }),
+    ]
+    expect(detectSessionFailure(events, 'completed')).toEqual({ failed: true, reason: 'Invalid API key' })
+  })
+
+  it('judges a resumed run by its last result, not an earlier failed turn', () => {
+    const events = [
+      ev({ type: 'result', subtype: 'error_max_turns', is_error: true }),
+      assistantText('Done on the second turn.'),
+      successfulResult,
+    ]
+    expect(detectSessionFailure(events, 'completed').failed).toBe(false)
+  })
 })

@@ -699,6 +699,16 @@ describe('discord webhook: a thread whose run needs nothing from Chip is archive
     expect(calls.map(c => c.method)).toEqual(['POST'])
   })
 
+  it('posts an automatic run whose SDK result is an error, even with partial text', async () => {
+    await post({ message: 'red run', threadId: 'T1' })
+    runEvents.current = [
+      { message: { type: 'assistant', message: { content: [{ type: 'text', text: 'Looked at the log, still digging.' }] } } },
+      { message: { type: 'result', subtype: 'error_max_turns', is_error: true } },
+    ]
+    await Promise.all(sessionEvents.listeners('session_ended').map(listener => listener('S1', 'completed')))
+    expect(calls.map(c => c.method)).toEqual(['POST'])
+  })
+
   it('keeps the thread open when a completed run reports Run failed', async () => {
     expect(await finish('completed', 'The report could not be prepared.\nRun failed: source unavailable')).toEqual([])
     expect(calls.map(c => c.method)).toEqual(['POST'])

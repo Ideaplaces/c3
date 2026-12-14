@@ -36,6 +36,22 @@ function hasMeaningfulAssistantOutput(events: BufferedSessionEvent[]): boolean {
   return false
 }
 
+function lastResult(events: BufferedSessionEvent[]): Record<string, unknown> | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const m = events[i].message as Record<string, unknown>
+    if (m?.type === 'result') return m
+  }
+  return undefined
+}
+
+function resultErrorReason(result: Record<string, unknown>): string {
+  const errors = Array.isArray(result.errors) ? result.errors.filter(e => typeof e === 'string' && e.trim()) : []
+  const detail = errors[0] ?? (typeof result.result === 'string' && result.result.trim() ? result.result.trim() : '')
+  const label = result.subtype === 'success' ? '' : String(result.subtype ?? 'error')
+  if (label && detail) return `${label}: ${detail}`
+  return detail || label || 'error'
+}
+
 export function detectSessionFailure(
   events: BufferedSessionEvent[],
   endReason: string,
@@ -55,6 +71,11 @@ export function detectSessionFailure(
       const reason = text ? `${errLabel}: ${text}` : errLabel
       return { failed: true, reason }
     }
+  }
+
+  const result = lastResult(events)
+  if (result && (result.is_error === true || (typeof result.subtype === 'string' && result.subtype !== 'success'))) {
+    return { failed: true, reason: resultErrorReason(result) }
   }
 
   if (!hasMeaningfulAssistantOutput(events)) {
