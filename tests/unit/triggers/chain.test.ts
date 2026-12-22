@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 /**
  * A trigger can run after another one (`after` in triggers.json), so the
- * TourCockpit content chain (spec keeper, help, judge, translations, What's new,
+ * Faronord content chain (spec keeper, help, judge, translations, What's new,
  * clips) runs in order on completion instead of on clock offsets that let one
  * agent read another's half-finished work. Chip, 2026-10-24.
  */
