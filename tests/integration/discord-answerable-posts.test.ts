@@ -229,6 +229,14 @@ describe('Discord answerable posts', () => {
     expect(manager.resumeSession).toHaveBeenCalledExactlyOnceWith(forkId, expect.stringContaining('What happened?'), expect.anything())
   })
 
+  it('never forks a sandboxed transcript: the reply starts the default profile from the head', async () => {
+    getSession.mockReturnValue({ projectPath: '/active-worktree', sandboxed: true })
+    expect((await registration(local)).status).toBe(200)
+    await sendReply()
+    expect(forkSession).not.toHaveBeenCalled()
+    expect(manager.startSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectPath: '/default' }))
+  })
+
   it('forks from the transcript project when the registered cwd is a different directory', async () => {
     const projectPath = '/projects/source-worktree'
     const transcriptDir = join(process.env.C3_CONFIG_DIR!, '-projects-source-worktree')

@@ -122,6 +122,21 @@ describe('SessionManager', () => {
       expect(stored.map((s) => s.source)).toEqual(['web', 'cron:digby'])
     })
 
+    it('runs a sandboxed start under the sandbox, whatever mode the trigger asked for, and marks it', async () => {
+      mockMessages = []
+      queryCallArgs = []
+      await manager.startSession({
+        projectPath: '/tmp', prompt: 'hi', permissionMode: 'bypassPermissions', label: 'cron:watch',
+        sandbox: { tools: ['Read'], readRoots: ['/tmp'], mcpServers: {} },
+      })
+      const options = (queryCallArgs[0] as [{ options: { permissionMode: string; tools: string[]; allowDangerouslySkipPermissions: boolean } }])[0].options
+      expect(options.permissionMode).toBe('dontAsk')
+      expect(options.allowDangerouslySkipPermissions).toBe(false)
+      expect(options.tools).toEqual(['Read', 'ToolSearch'])
+      const stored = JSON.parse(Object.values(mockFs)[0]) as { source?: string; sandboxed?: boolean }[]
+      expect(stored.find((s) => s.source === 'cron:watch')?.sandboxed).toBe(true)
+    })
+
     it('creates a session and passes sessionId to SDK', async () => {
       mockMessages = [
         { type: 'system', subtype: 'init', session_id: 'ccc-uuid-1234', model: 'claude-sonnet-4-6', permissionMode: 'bypassPermissions', tools: [], cwd: '/test' },
@@ -205,6 +220,29 @@ describe('SessionManager', () => {
   })
 
   describe('resumeSession', () => {
+    it('refuses to resume a session that ran sandboxed', async () => {
+      const { createSession } = await import('@/lib/store/sessions')
+      createSession({
+        id: 'sandboxed-run',
+        projectPath: '/home/user/myproject',
+        projectName: 'myproject',
+        machineName: 'test-host',
+        status: 'completed',
+        permissionMode: 'dontAsk',
+        model: 'claude-sonnet-4-6',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        turnCount: 1,
+        totalCostUsd: 0.05,
+        firstPrompt: 'first prompt',
+        lastPrompt: 'first prompt',
+        sandboxed: true,
+      })
+      queryCallArgs = []
+      await expect(manager.resumeSession('sandboxed-run', 'go ahead and fix it')).rejects.toThrow(/sandboxed/)
+      expect(queryCallArgs).toHaveLength(0)
+    })
+
     it('uses sessionId directly for resume', async () => {
       const { createSession } = await import('@/lib/store/sessions')
       createSession({

@@ -30,7 +30,7 @@ export function needsContinuation(link: ThreadLink): boolean {
 
 async function prepareContinuation(link: ThreadLink, { reply, author, threadId, channelId }: ContinuationReply) {
   const local = link.trigger.startsWith('local:')
-  const transcript = local ? getSessionJSONLPath(link.sessionId) : null
+  const transcript = local && !getSession(link.sessionId)?.sandboxed ? getSessionJSONLPath(link.sessionId) : null
   const forkDir = transcript
     ? getSession(link.sessionId)?.projectPath ?? projectPathForTranscript(transcript, link.sessionId) ?? link.projectPath
     : undefined

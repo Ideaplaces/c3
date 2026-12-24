@@ -152,6 +152,7 @@ export interface CronTrigger {
    * for a weekly agent hanging off a daily one. See src/lib/triggers/fire.ts.
    */
   after?: ChainLink[]
+  sandbox?: unknown
 }
 
 export type ChainLink = string | { trigger: string; weekdays?: number[] }
@@ -352,7 +353,8 @@ export function getAllCronTriggers(): CronTrigger[] {
 
 export function loadPromptTemplate(
   templatePath: string,
-  variables: Record<string, string>
+  variables: Record<string, string>,
+  { shared = true }: { shared?: boolean } = {},
 ): string {
   const fullPath = path.isAbsolute(templatePath)
     ? templatePath
@@ -362,9 +364,10 @@ export function loadPromptTemplate(
   // Rules every agent of this config follows (how to report, what to ask
   // for), kept in one file instead of copied into each prompt. Appended last,
   // after the trigger's own instructions, and it wins where they disagree.
-  const shared = path.join(PROMPTS_DIR, SHARED_PROMPT)
-  if (fullPath !== shared && fs.existsSync(shared)) {
-    prompt = `${prompt.trimEnd()}\n\n${fs.readFileSync(shared, 'utf-8')}`
+  const sharedPath = path.join(PROMPTS_DIR, SHARED_PROMPT)
+  const includeShared = shared
+  if (includeShared && fullPath !== sharedPath && fs.existsSync(sharedPath)) {
+    prompt = `${prompt.trimEnd()}\n\n${fs.readFileSync(sharedPath, 'utf-8')}`
   }
   return prompt.replace(/\{\{([^{}]+)\}\}/g, (token, key: string) =>
     Object.hasOwn(variables, key) ? variables[key] : token,

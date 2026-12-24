@@ -17,4 +17,5 @@ export interface SessionMeta {
   errorMessage?: string
   /** Who started it: 'web' for the C3 page, 'cron:<name>', 'discord:<name>', 'slack:<name>', 'resume'. */
   source?: string
+  sandboxed?: boolean
 }

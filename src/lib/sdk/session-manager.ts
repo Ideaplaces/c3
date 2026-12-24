@@ -11,6 +11,7 @@ import { DEFAULT_MODEL } from '@/lib/models'
 import { recordSessionEndedWithoutResult, recordSessionUsage, startUsageTracking, trackAssistantUsage } from '@/lib/usage'
 import { agentEnv } from '@/lib/sdk/agent-env'
 import { isWaitingOnTask, nextOpenTasks, type OpenTasks } from '@/lib/sdk/open-tasks'
+import { sandboxOptions, type SessionSandbox } from '@/lib/sdk/sandbox'
 
 interface ActiveSession {
   id: string
@@ -32,6 +33,7 @@ type StartSessionParams = {
   label?: string
   /** The trigger's own duration cap in ms; unset means the process default. */
   maxDurationMs?: number
+  sandbox?: SessionSandbox
 } & ({ sessionId?: string; resume?: false } | { sessionId: string; resume: true })
 
 type ResumeSessionOptions = {
@@ -229,6 +231,7 @@ export class SessionManager extends EventEmitter {
       env: cleanEnv,
       model: resolvedModel,
       ...permissionOptions(permissionMode),
+      ...(params.sandbox ? sandboxOptions(params.sandbox, projectPath) : {}),
     }
 
     // Track session in CCC overlay (for active session metadata)
@@ -238,7 +241,7 @@ export class SessionManager extends EventEmitter {
       projectName: basename(projectPath),
       machineName: hostname(),
       status: 'running',
-      permissionMode,
+      permissionMode: params.sandbox ? 'dontAsk' : permissionMode,
       model: resolvedModel,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -247,6 +250,7 @@ export class SessionManager extends EventEmitter {
       firstPrompt: prompt,
       lastPrompt: prompt,
       source: label,
+      ...(params.sandbox ? { sandboxed: true } : {}),
     })
 
     const q = query({ prompt, options })
@@ -285,6 +289,9 @@ export class SessionManager extends EventEmitter {
    * counted and capped as that trigger, not as an anonymous 'resume'.
    */
   async resumeSession(sessionId: string, prompt: string, opts: ResumeSessionOptions = {}): Promise<void> {
+    if (getSession(sessionId)?.sandboxed) {
+      throw new Error(`Session ${sessionId} ran sandboxed over untrusted input and cannot be resumed with full tools; start a new session and paste what it needs.`)
+    }
     const active = this.activeSessions.get(sessionId)
 
     if (active) {

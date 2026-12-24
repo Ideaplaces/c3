@@ -3,6 +3,7 @@ import { sessionManager } from '@/lib/sdk/session-manager'
 import { DEFAULT_MODEL } from '@/lib/models'
 import { getCronDependents, getCronTrigger, loadPromptTemplate } from '@/lib/triggers/config'
 import { runPrecheck } from '@/lib/triggers/precheck'
+import { parseSandbox } from '@/lib/sdk/sandbox'
 import { runPostcheck } from '@/lib/triggers/postcheck'
 import { recordSkippedRun } from '@/lib/usage'
 import { getSession } from '@/lib/store/sessions'
@@ -133,6 +134,7 @@ async function startRun(
   const sessionUrl = `${baseUrl}/sessions/${sessionId}`
   const resumeCommand = `cd ${trigger.projectPath} && claude --resume ${sessionId} --dangerously-skip-permissions`
 
+  const sandbox = parseSandbox(trigger.name, trigger.sandbox)
   const prompt = loadPromptTemplate(trigger.prompt, {
     schedule: cause.schedule || trigger.schedule,
     timestamp: cause.timestamp || new Date().toISOString(),
@@ -141,7 +143,7 @@ async function startRun(
     sessionUrl,
     projectPath: trigger.projectPath,
     resumeCommand,
-  })
+  }, { shared: !sandbox })
 
   const startedAt = new Date().toISOString()
   const stopWatching = watchForEnding(sessionId, reason => {
@@ -177,6 +179,7 @@ async function startRun(
       model: trigger.model || DEFAULT_MODEL,
       label,
       maxDurationMs: trigger.maxDurationMs,
+      sandbox,
     })
   } catch (err) {
     stopWatching()
