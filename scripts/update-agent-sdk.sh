@@ -4,9 +4,10 @@
 # C3 runs the SDK's bundled Claude Code runtime, not the claude on PATH, so a
 # stale pin quietly costs tokens (0.2.50 sat from April to August 2026 and
 # tripled turn-one context every morning). This runs from system cron on
-# chipdev, Sundays 04:00 ET, and behaves like the rest of the fleet: one
-# Discord line when it failed, and only then (Chip, 2026-10-19: every C3 post
-# is one he has to act on). A green update is in git and in the log.
+# chipdev, Sundays hourly from 03:00 ET (a run already up to date exits at
+# once), and behaves like the rest of the fleet: one Discord line
+# when it failed, and only then (Chip, 2026-10-19: every C3 post is one he has
+# to act on). A green update is in git and in the log.
 #
 #   scripts/update-agent-sdk.sh            # normal weekly run
 #   scripts/update-agent-sdk.sh --force    # reinstall the current version to exercise the path
@@ -14,7 +15,11 @@
 #
 # Gate before anything is committed: src/ typecheck (the pre-push rule), the
 # full vitest suite, next build. Green: commit to main, push, restart the local
-# instance unless a session is running (then the restart waits for next week),
+# instance. While a session is running nothing is installed or built, since the
+# live server keeps its old code in memory and fails on the new files on disk
+# (Next 16, 2026-12-29); the run exits, the hourly Sunday cron line retries an
+# SDK update and ~/.c3/scripts/c3-update-and-restart.sh retries putting main
+# live the next night,
 # log it. Red: package.json and the lock are restored, nothing is pushed, post
 # the failing step and the log path.
 set -uo pipefail
@@ -33,11 +38,29 @@ post() {
 }
 fail() { log "FAILED at $1"; git checkout -q -- package.json package-lock.json 2>/dev/null; npm ci --silent >/dev/null 2>&1 || true; post "**C3 Agent SDK update failed** at $1 ($CUR -> $LATEST). Nothing changed. Log: $LOG"; exit 1; }
 
+# "running" in the store outlives crashed sessions; a session that has not been
+# updated for two hours is not one a restart would interrupt. A store that cannot
+# be read (mid-write, out of memory) counts as live: building under a live server
+# is the failure this guards against.
+running_sessions() {
+  python3 - <<'PY' 2>/dev/null || echo unknown
+import json,os,datetime
+d=json.load(open(os.path.expanduser('~/.ccc/data/sessions.json'))); v=d if isinstance(d,list) else list(d.values())
+cut=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=2)).isoformat()
+print(sum(1 for s in v if isinstance(s,dict) and s.get('status')=='running' and str(s.get('updatedAt') or '')>=cut))
+PY
+}
+
 ver() { python3 -c "import json;print(json.load(open('node_modules/@anthropic-ai/claude-agent-sdk/package.json'))['version'])"; }
 CUR=$(ver)
 LATEST=$(npm view @anthropic-ai/claude-agent-sdk version 2>/dev/null) || { log "npm view failed"; exit 1; }
 if [ "$CUR" = "$LATEST" ] && [ "$FORCE" = 0 ]; then log "up to date at $CUR"; exit 0; fi
 log "update $CUR -> $LATEST (force=$FORCE)"
+RUNNING=$(running_sessions)
+if [ "$RUNNING" != 0 ]; then
+  log "done: $CUR -> $LATEST not installed, restart deferred, $RUNNING session(s) running"
+  exit 0
+fi
 
 [ "$(git branch --show-current)" = main ] || fail "not on main ($(git branch --show-current))"
 if [ -n "$(git status --porcelain -- package.json package-lock.json)" ]; then fail "package.json or the lock has uncommitted changes"; fi
@@ -63,15 +86,7 @@ else
   log "no package change (force run)"
 fi
 
-# "running" in the store outlives crashed sessions; a session that has not been
-# updated for two hours is not one a restart would interrupt.
-RUNNING=$(python3 - <<'PY' 2>/dev/null || echo 0
-import json,os,datetime
-d=json.load(open(os.path.expanduser('~/.ccc/data/sessions.json'))); v=d if isinstance(d,list) else list(d.values())
-cut=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=2)).isoformat()
-print(sum(1 for s in v if isinstance(s,dict) and s.get('status')=='running' and str(s.get('updatedAt',''))>=cut))
-PY
-)
+RUNNING=$(running_sessions)
 if [ "$RUNNING" = 0 ]; then
   npx pm2 restart c3 --update-env >>"$LOG" 2>&1 && RESTART="restarted" || RESTART="restart failed, check pm2"
 else
