@@ -39,7 +39,7 @@
     "diff": "^10.0.1",
     "discord.js": "^14.25.1",
     "jsonwebtoken": "^9.0.2",
-    "next": "^15.1.4",
+    "next": "^16.5.3",
     "posthog-js": "^1.364.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -51,7 +51,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@next/eslint-plugin-next": "^15.5.29",
+    "@next/eslint-plugin-next": "^16.5.3",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/diff": "^7.0.0",
     "@types/jsonwebtoken": "^9.0.9",
