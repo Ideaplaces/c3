@@ -32,4 +32,16 @@ describe('agentEnv', () => {
   it('names the agent a session runs as, so its posts can say who asked', () => {
     expect(agentEnv(base, 'abc', 'cron:plusgrade-pr-review').C3_TRIGGER_NAME).toBe('cron:plusgrade-pr-review')
   })
+
+  it("strips the server's own Next.js markers, which break a Next build the agent runs", () => {
+    const env = agentEnv(
+      { TURBOPACK: '1', __NEXT_PROCESSED_ENV: 'true', __NEXT_PRIVATE_ORIGIN: 'x', NEXT_PUBLIC_SITE: 'kept', PATH: '/bin' },
+      's-1'
+    )
+    expect(env.TURBOPACK).toBeUndefined()
+    expect(env.__NEXT_PROCESSED_ENV).toBeUndefined()
+    expect(env.__NEXT_PRIVATE_ORIGIN).toBeUndefined()
+    expect(env.NEXT_PUBLIC_SITE).toBe('kept')
+    expect(env.PATH).toBe('/bin')
+  })
 })
