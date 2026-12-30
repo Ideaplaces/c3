@@ -20,6 +20,10 @@ export function agentEnv(base: Record<string, string | undefined>, sessionId: st
   delete env.ANTHROPIC_API_KEY
   delete env.SLACK_BOT_TOKEN
   delete env.DISCORD_BOT_TOKEN
+  delete env.TURBOPACK
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('__NEXT_')) delete env[name]
+  }
   // Trigger-specific Slack tokens can be named by any environment variable.
   for (const [name, value] of Object.entries(env)) {
     if (value && /^(?:xoxe\.)?xox[bp]-/.test(value)) delete env[name]
